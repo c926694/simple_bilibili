@@ -16,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ import (
 	miniogo "github.com/minio/minio-go/v7"
 
 	"simple_bilibili/backend/internal/config"
+	"simple_bilibili/backend/internal/pkg/snowflake"
 )
 
 const videosURL = "/api/v1/videos"
@@ -52,8 +55,11 @@ type integrationVideo struct {
 }
 
 type integrationVideoPage struct {
-	Items []integrationVideo `json:"items"`
-	Total int                `json:"total"`
+	Items      []integrationVideo `json:"items"`
+	Total      int64              `json:"total"`
+	PageSize   int                `json:"page_size"`
+	NextCursor string             `json:"next_cursor"`
+	HasMore    bool               `json:"has_more"`
 }
 
 func TestVideoIntegration(t *testing.T) {
@@ -143,7 +149,7 @@ func TestVideoIntegration(t *testing.T) {
 		keys := []string{"user:refresh:" + userID, "rate:auth:register:" + c.ip}
 		for _, code := range codes {
 			key := "video:detail:{" + code + "}"
-			keys = append(keys, key, key+":generation")
+			keys = append(keys, key)
 		}
 		if err := app.redis.Del(ctx, keys...).Err(); err != nil {
 			t.Error(err)
@@ -311,8 +317,171 @@ func TestVideoIntegration(t *testing.T) {
 	if mine.Total != 1 || mine.Items[0].BVID != full.BVID {
 		t.Fatalf("按状态查询稿件不符: %+v", mine)
 	}
+	verifyVideoCursors(t, c, app, access, userID, username, reused.BVID)
 	// 验证投稿封面从 tmp/ 转正、更换封面清理旧封面以及定时清理过期上传任务。
 	verifyCoverPromotionAndUploadCleanup(t, cfg, app, objects, c, access, userID, low)
+}
+
+func verifyVideoCursors(t *testing.T, c userIntegration, app *App, access, userID, keyword, reused string) {
+	t.Helper()
+	ids, err := snowflake.New(1023)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
+	clock := base.Add(-time.Hour)
+	tx, err := app.db.BeginTxx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	series := []struct {
+		published, created int
+		plays, danmaku     int64
+		score              float64
+	}{
+		{3, 2, 9007199254740998, 3, 9.50},
+		{2, 3, 9007199254740993, 10, 10.01},
+		{2, 2, 9007199254740993, 1, 10.009},
+		{1, 0, 9007199254740992, 10, 10.01},
+		{0, 1, 10, 12, 10.15},
+	}
+	insert := func(label string, category, status int, published *time.Time, created time.Time, plays, danmaku int64, score float64) string {
+		t.Helper()
+		id := ids.Next()
+		code := "BV" + strconv.FormatInt(id, 36)
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO video (id,bv_id,author_id,category_id,title,status,published_at,created_at) VALUES (?,?,?,?,?,?,?,?)",
+			id, code, userID, category, label, status, published, created); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO video_stat (video_id,play_count,danmaku_count,hot_score) VALUES (?,?,?,?)",
+			id, plays, danmaku, score); err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	codes := make([]string, 0, len(series))
+	for i, v := range series {
+		published := base.Add(time.Duration(v.published) * time.Second)
+		created := clock.Add(time.Duration(v.created) * time.Second)
+		codes = append(codes, insert(fmt.Sprintf("%s 游标 %d", keyword, i), 15, 3, &published, created, v.plays, v.danmaku, v.score))
+	}
+	// 统计扫描的第一批全部是下架稿件，仍应读到后续的已发布记录。
+	for range 70 {
+		insert("下架测试稿件", 15, 5, &base, clock, 9100000000000000, 1000, 1000)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	order := map[string][]int{
+		"latest": {0, 2, 1, 3, 4}, "play": {0, 2, 1, 3, 4}, "danmaku": {4, 3, 1, 0, 2}, "hot": {4, 3, 1, 2, 0},
+	}
+	endpoints := []struct {
+		name, path, access string
+		filter             url.Values
+	}{
+		{"全站", videosURL, "", nil},
+		{"指定作者", "/api/v1/users/" + userID + "/videos", "", url.Values{"category_id": {"15"}}},
+		{"本人", videosURL + "/mine", access, url.Values{"status": {"3"}, "category_id": {"15"}}},
+		{"搜索", videosURL + "/search", "", url.Values{"keyword": {keyword}, "category_id": {"15"}}},
+	}
+	for _, endpoint := range endpoints {
+		for _, sort := range []string{"latest", "play", "danmaku", "hot"} {
+			t.Run(endpoint.name+"/"+sort, func(t *testing.T) {
+				ranking := order[sort]
+				if endpoint.name == "本人" && sort == "latest" {
+					ranking = []int{1, 2, 0, 4, 3}
+				}
+				want := make([]string, 0, len(codes)+1)
+				for _, index := range ranking {
+					want = append(want, codes[index])
+				}
+				if endpoint.name == "全站" {
+					want = append(want, reused)
+				}
+				verifyCursorPages(t, c, endpoint.path, endpoint.access, endpoint.filter, sort, want, userID)
+			})
+		}
+	}
+
+	var public, mine integrationVideoPage
+	c.call(t, http.MethodGet, videosURL+"?page_size=1", "", nil, 0, &public)
+	c.call(t, http.MethodGet, videosURL+"/mine?page_size=1", access, nil, 0, &mine)
+	if public.NextCursor == "" || mine.NextCursor == "" {
+		t.Fatal("首条记录应提供游标")
+	}
+	c.call(t, http.MethodGet, videosURL+"?cursor=%25%25%25", "", nil, 10001, nil)
+	c.call(t, http.MethodGet, videosURL+"?sort=play&cursor="+url.QueryEscape(public.NextCursor), "", nil, 10001, nil)
+	c.call(t, http.MethodGet, videosURL+"/mine?cursor="+url.QueryEscape(public.NextCursor), access, nil, 10001, nil)
+	c.call(t, http.MethodGet, videosURL+"?cursor="+url.QueryEscape(mine.NextCursor), "", nil, 10001, nil)
+
+	var empty integrationVideoPage
+	c.call(t, http.MethodGet, videosURL+"?category_id=99999", "", nil, 0, &empty)
+	if empty.Items == nil || len(empty.Items) != 0 || empty.Total != 0 || empty.PageSize != 20 || empty.HasMore || empty.NextCursor != "" {
+		t.Fatalf("空视频页字段不符: %+v", empty)
+	}
+
+	// 保留已发布但没有发布时间的旧记录，并在末尾按 ID 分页。
+	legacy := make([]string, 0, 4)
+	for i := range 4 {
+		id := ids.Next()
+		code := "BV" + strconv.FormatInt(id, 36)
+		var published *time.Time
+		if i == 0 {
+			published = &base
+		}
+		if _, err := app.db.ExecContext(t.Context(), "INSERT INTO video (id,bv_id,author_id,category_id,title,status,published_at) VALUES (?,?,?,?,?,3,?)",
+			id, code, userID, 13, "旧稿件游标", published); err != nil {
+			t.Fatal(err)
+		}
+		legacy = append(legacy, code)
+	}
+	verifyCursorPages(t, c, videosURL, "", url.Values{"category_id": {"13"}}, "latest",
+		[]string{legacy[0], legacy[3], legacy[2], legacy[1]}, userID)
+}
+
+func verifyCursorPages(t *testing.T, c userIntegration, path, access string, filter url.Values, sort string, want []string, userID string) {
+	t.Helper()
+	params := url.Values{"page_size": {"2"}, "sort": {sort}}
+	for key, value := range filter {
+		params[key] = value
+	}
+	for offset, cursor := 0, ""; offset < len(want); {
+		params.Set("cursor", cursor)
+		fullPath := path + "?" + params.Encode()
+		var page integrationVideoPage
+		if strings.HasSuffix(path, "/search") {
+			var result struct {
+				Videos integrationVideoPage
+				Users  struct {
+					Items []integrationProfile
+					Total int
+				}
+			}
+			c.call(t, http.MethodGet, fullPath, access, nil, 0, &result)
+			if result.Users.Total != 1 || len(result.Users.Items) != 1 || result.Users.Items[0].ID != userID {
+				t.Fatalf("翻视频页时用户搜索结果改变: %+v", result.Users)
+			}
+			page = result.Videos
+		} else {
+			c.call(t, http.MethodGet, fullPath, access, nil, 0, &page)
+		}
+		end := min(offset+2, len(want))
+		got := make([]string, 0, len(page.Items))
+		for _, item := range page.Items {
+			got = append(got, item.BVID)
+		}
+		if page.Total != int64(len(want)) || page.PageSize != 2 || !slices.Equal(got, want[offset:end]) {
+			t.Fatalf("分页结果为 %+v，当前页期望 %v，总数期望 %d", page, want[offset:end], len(want))
+		}
+		more := end < len(want)
+		if page.HasMore != more || (page.NextCursor != "") != more || (more && page.NextCursor == cursor) {
+			t.Fatalf("分页游标未正确推进: %+v", page)
+		}
+		offset, cursor = end, page.NextCursor
+	}
 }
 
 func waitTranscodeAttempt(t *testing.T, app *App, partID string, want int) {

@@ -82,8 +82,7 @@ func (s *Store) insert(ctx context.Context, a account) error {
 func (s *Store) loginAccounts(ctx context.Context, login string) ([]account, error) {
 	const query = `SELECT ` + profileColumns + `, password_hash, status
 		FROM user WHERE username = ? OR email = ? OR phone = ?
-		ORDER BY CASE WHEN username = ? THEN 0 WHEN email = ? THEN 1 ELSE 2 END
-		FOR SHARE`
+		ORDER BY CASE WHEN username = ? THEN 0 WHEN email = ? THEN 1 ELSE 2 END`
 	var accounts []account
 	if err := sqlx.SelectContext(ctx, tx.Executor(ctx, s.db), &accounts, query, login, login, login, login, login); err != nil {
 		return nil, fmt.Errorf("按登录账号读取用户: %w", err)

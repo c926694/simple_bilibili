@@ -1,0 +1,737 @@
+.bili-comment-section {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--bili-border-light);
+}
+
+.bili-comment-header {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  margin-bottom: 22px;
+}
+
+.bili-comment-header__title-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.bili-comment-header__title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--bili-text-1);
+  line-height: 28px;
+}
+
+.bili-comment-header__count {
+  font-size: 13px;
+  color: var(--bili-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.bili-comment-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bili-comment-sort__btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 14px;
+  color: var(--bili-text-3);
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.bili-comment-sort__btn:hover {
+  color: var(--bili-blue);
+}
+
+.bili-comment-sort__btn--active {
+  color: var(--bili-text-1);
+  font-weight: 600;
+}
+
+.bili-comment-sort__divider {
+  width: 1px;
+  height: 11px;
+  background: #e3e5e7;
+}
+
+/* 顶部发表框 */
+.bili-comment-composer {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.bili-comment-composer__avatar {
+  flex-shrink: 0;
+  width: 48px;
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.bili-comment-guest-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #f1f2f3;
+  color: var(--bili-text-3);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bili-comment-composer__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.bili-comment-composer__row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.bili-comment-textarea {
+  flex: 1;
+  min-height: 50px;
+  height: 50px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: #f1f2f3;
+  color: var(--bili-text-1);
+  font-size: 14px;
+  line-height: 22px;
+  resize: none;
+  outline: none;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    height 0.18s ease;
+}
+
+.bili-comment-textarea:hover {
+  background: #ffffff;
+  border-color: #c9ccd0;
+}
+
+.bili-comment-textarea--active,
+.bili-comment-textarea:focus {
+  height: 68px;
+  background: #ffffff;
+  border-color: #c9ccd0;
+}
+
+.bili-comment-textarea--inline {
+  height: 64px;
+}
+
+.bili-comment-textarea::placeholder {
+  color: #9499a0;
+}
+
+.bili-comment-submit {
+  width: 72px;
+  min-height: 50px;
+  border-radius: 6px;
+  border: none;
+  background: #7fd6f5;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 500;
+  flex-shrink: 0;
+  cursor: not-allowed;
+  transition: background-color 0.15s ease;
+}
+
+.bili-comment-submit--ready {
+  background: var(--bili-blue);
+  cursor: pointer;
+}
+
+.bili-comment-submit--ready:hover:not(:disabled) {
+  background: var(--bili-blue-hover);
+}
+
+.bili-comment-submit--inline {
+  width: 68px;
+  font-size: 14px;
+}
+
+.bili-comment-composer__tools {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bili-emoji-anchor {
+  position: relative;
+}
+
+.bili-comment-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--bili-border-light);
+  background: #ffffff;
+  color: var(--bili-text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bili-comment-tool-btn:hover {
+  color: var(--bili-blue);
+  border-color: var(--bili-blue);
+}
+
+.bili-emoji-popover {
+  position: absolute;
+  left: 0;
+  top: 34px;
+  z-index: 20;
+  width: 320px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--bili-border-light);
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bili-emoji-item {
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: none;
+  background: #f6f7f8;
+  color: var(--bili-text-1);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bili-emoji-item:hover {
+  background: #e6f7ff;
+  color: var(--bili-blue);
+}
+
+.bili-comment-composer__hint {
+  font-size: 12px;
+  color: var(--bili-text-3);
+}
+
+.bili-comment-login-bar {
+  height: 50px;
+  padding: 0 16px;
+  border-radius: 6px;
+  background: #f1f2f3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--bili-text-3);
+}
+
+.bili-comment-login-btn {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 6px;
+  border: none;
+  background: var(--bili-blue);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.bili-comment-login-btn:hover {
+  background: var(--bili-blue-hover);
+}
+
+.bili-comment-notice {
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fff2f0;
+  border: 1px solid #ffccc7;
+  color: #cf1322;
+  font-size: 13px;
+}
+
+.bili-comment-error {
+  padding: 28px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--bili-text-3);
+}
+
+.bili-comment-error button {
+  padding: 5px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--bili-border);
+  background: #ffffff;
+  color: var(--bili-text-1);
+  cursor: pointer;
+}
+
+.bili-comment-empty {
+  padding: 46px 0;
+  text-align: center;
+  font-size: 14px;
+  color: var(--bili-text-3);
+}
+
+/* 评论列表 */
+.bili-comment-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.bili-comment-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding-top: 20px;
+}
+
+.bili-comment-item__avatar {
+  flex-shrink: 0;
+  display: block;
+}
+
+.bili-comment-item__main {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #e3e5e7;
+}
+
+.bili-comment-user-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.bili-comment-user-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: #61666d;
+  line-height: 18px;
+}
+
+.bili-comment-user-name:hover {
+  color: var(--bili-blue);
+}
+
+.bili-comment-user-name--up {
+  color: #fb7299;
+}
+
+.bili-comment-user-name--up:hover {
+  color: #ff85ad;
+}
+
+.bili-up-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #ff6699;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.bili-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
+  margin-right: 6px;
+  border-radius: 3px;
+  border: 1px solid #ff6699;
+  background: #fff5f8;
+  color: #ff6699;
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: 1px;
+}
+
+.bili-comment-content {
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--bili-text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bili-comment-meta {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 13px;
+  color: #9499a0;
+  line-height: 20px;
+}
+
+.bili-comment-meta--sub {
+  margin-top: 4px;
+}
+
+.bili-comment-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.bili-comment-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #9499a0;
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.bili-comment-action:hover,
+.bili-comment-action--active {
+  color: var(--bili-blue);
+}
+
+.bili-comment-reply-trigger {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #9499a0;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bili-comment-reply-trigger:hover {
+  color: var(--bili-blue);
+}
+
+.bili-up-liked-row {
+  margin-top: 6px;
+}
+
+.bili-up-liked-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: #f6f7f8;
+  color: #61666d;
+  font-size: 12px;
+}
+
+.bili-up-liked-pill--inline {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.bili-comment-more {
+  position: relative;
+  margin-left: auto;
+}
+
+.bili-comment-more__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: #9499a0;
+  cursor: pointer;
+}
+
+.bili-comment-more__btn:hover {
+  background: #f1f2f3;
+  color: var(--bili-text-1);
+}
+
+.bili-comment-more__menu {
+  position: absolute;
+  right: 0;
+  top: 26px;
+  z-index: 15;
+  min-width: 96px;
+  padding: 4px 0;
+  border-radius: 6px;
+  border: 1px solid var(--bili-border-light);
+  background: #ffffff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.1);
+  display: flex;
+  flex-direction: column;
+}
+
+.bili-comment-more__menu button {
+  padding: 8px 14px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  color: var(--bili-text-1);
+  cursor: pointer;
+}
+
+.bili-comment-more__menu button:hover {
+  background: #f6f7f8;
+  color: var(--bili-blue);
+}
+
+.bili-comment-more__danger:hover {
+  color: #f85a54 !important;
+}
+
+/* 楼中楼子评论 */
+.bili-reply-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bili-reply-loading {
+  font-size: 13px;
+  color: var(--bili-text-3);
+  padding: 6px 0;
+}
+
+.bili-reply-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.bili-reply-item__avatar {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.bili-reply-item__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.bili-reply-inline {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bili-text-1);
+  word-break: break-word;
+}
+
+.bili-reply-inline .bili-up-badge {
+  margin-left: 5px;
+}
+
+.bili-reply-target {
+  margin-left: 6px;
+  color: var(--bili-text-2);
+}
+
+.bili-comment-at {
+  color: #008ac5;
+}
+
+.bili-comment-at:hover {
+  color: var(--bili-blue);
+}
+
+.bili-reply-colon {
+  color: var(--bili-text-2);
+}
+
+.bili-reply-text {
+  white-space: pre-wrap;
+}
+
+.bili-reply-expand {
+  font-size: 13px;
+  color: #9499a0;
+}
+
+.bili-reply-expand__btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #61666d;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bili-reply-expand__btn:hover {
+  color: var(--bili-blue);
+}
+
+.bili-reply-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: #9499a0;
+  padding-top: 2px;
+}
+
+.bili-reply-pager button {
+  padding: 2px 6px;
+  border: none;
+  background: transparent;
+  color: var(--bili-text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bili-reply-pager button:hover:not(:disabled) {
+  color: var(--bili-blue);
+}
+
+.bili-reply-pager button:disabled {
+  color: #c9ccd0;
+  cursor: not-allowed;
+}
+
+.bili-reply-pager__num--active {
+  color: var(--bili-blue) !important;
+  font-weight: 600;
+}
+
+.bili-reply-pager__collapse {
+  margin-left: 4px;
+  color: #9499a0 !important;
+}
+
+/* 内联回复框 */
+.bili-inline-reply-box {
+  margin-top: 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.bili-inline-reply-box__avatar {
+  flex-shrink: 0;
+  padding-top: 4px;
+}
+
+.bili-inline-reply-box__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.bili-inline-reply-cancel {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--bili-text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bili-inline-reply-cancel:hover {
+  color: var(--bili-text-1);
+}
+
+/* 骨架屏 */
+.bili-comment-skeleton {
+  display: flex;
+  gap: 16px;
+  padding: 20px 0;
+  border-bottom: 1px solid #f1f2f3;
+}
+
+.bili-comment-skeleton__avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.bili-comment-skeleton__content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bili-comment-skeleton__name {
+  width: 110px;
+  height: 14px;
+}
+
+.bili-comment-skeleton__line {
+  width: 82%;
+  height: 16px;
+}
+
+.bili-comment-skeleton__line--short {
+  width: 46%;
+}
+
+/* 底部分页 */
+.bili-comment-pagination {
+  margin-top: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.bili-comment-pagination button {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 1px solid var(--bili-border);
+  background: #ffffff;
+  color: var(--bili-text-1);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bili-comment-pagination button:hover:not(:disabled) {
+  border-color: var(--bili-blue);
+  color: var(--bili-blue);
+}
+
+.bili-comment-pagination button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.bili-comment-pagination__info {
+  font-size: 13px;
+  color: var(--bili-text-3);
+}

@@ -2,32 +2,121 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../../api/client'
 import { interactionApi } from '../../api/interaction'
+import { socialApi } from '../../api/social'
 import { userApi } from '../../api/user'
 import { videoApi } from '../../api/video'
 import { BiliHeader } from '../../components/BiliHeader/BiliHeader'
+import { DynamicCard } from '../../components/DynamicCard/DynamicCard'
+import { FollowButton } from '../../components/FollowButton/FollowButton'
 import { UserAvatar } from '../../components/UserAvatar/UserAvatar'
 import { VideoCard } from '../../components/VideoCard/VideoCard'
 import { useAuth } from '../../context/AuthContext'
 import type { FavoriteFolder } from '../../types/interaction'
+import type { DynamicItem, DynamicTypeFilter, FollowRelationItem } from '../../types/social'
 import type { PublicUserProfile } from '../../types/user'
-import type { VideoSummary } from '../../types/video'
+import type { VideoSortOption, VideoSummary } from '../../types/video'
 import './SpacePage.css'
 
-type SpaceTab = 'videos' | 'favorites'
+type SpaceTab = 'videos' | 'dynamics' | 'favorites' | 'following' | 'followers'
+
+const SPACE_VIDEO_PAGE_SIZE = 18
+const SPACE_SOCIAL_PAGE_SIZE = 20
+
+const SPACE_SORT_OPTIONS: { value: VideoSortOption; label: string }[] = [
+  { value: 'latest', label: '最新发布' },
+  { value: 'play', label: '最多播放' },
+]
+
+const SPACE_DYNAMIC_TYPES: { value: DynamicTypeFilter; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'video', label: '视频投稿' },
+  { value: 'text', label: '图文动态' },
+]
+
+function parseSpaceTab(raw: string | null): SpaceTab {
+  if (raw === 'dynamics' || raw === 'favorites' || raw === 'following' || raw === 'followers') {
+    return raw
+  }
+  return 'videos'
+}
+
+function appendUniqueVideos(prev: VideoSummary[], incoming: VideoSummary[]): VideoSummary[] {
+  const seen = new Set(prev.map((item) => item.bv_id))
+  const merged = [...prev]
+  for (const item of incoming) {
+    if (!seen.has(item.bv_id)) {
+      seen.add(item.bv_id)
+      merged.push(item)
+    }
+  }
+  return merged
+}
+
+function appendUniqueById<T extends { id: string }>(prev: T[], incoming: T[]): T[] {
+  const seen = new Set(prev.map((item) => item.id))
+  const merged = [...prev]
+  for (const item of incoming) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id)
+      merged.push(item)
+    }
+  }
+  return merged
+}
+
+function appendUniqueRelations(
+  prev: FollowRelationItem[],
+  incoming: FollowRelationItem[],
+): FollowRelationItem[] {
+  const seen = new Set(prev.map((item) => item.user.id))
+  const merged = [...prev]
+  for (const item of incoming) {
+    if (!seen.has(item.user.id)) {
+      seen.add(item.user.id)
+      merged.push(item)
+    }
+  }
+  return merged
+}
 
 export function SpacePage() {
   const { id } = useParams<{ id: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const { user } = useAuth()
 
-  const activeTab: SpaceTab = searchParams.get('tab') === 'favorites' ? 'favorites' : 'videos'
+  const activeTab: SpaceTab = parseSpaceTab(searchParams.get('tab'))
 
   const [profile, setProfile] = useState<PublicUserProfile | null>(null)
+  const [videoSort, setVideoSort] = useState<VideoSortOption>('latest')
   const [videos, setVideos] = useState<VideoSummary[]>([])
   const [videoTotal, setVideoTotal] = useState(0)
+  const [videoNextCursor, setVideoNextCursor] = useState('')
+  const [videoHasMore, setVideoHasMore] = useState(false)
   const [videosLoading, setVideosLoading] = useState(false)
+  const [videosLoadingMore, setVideosLoadingMore] = useState(false)
+  const [videosLoadMoreError, setVideosLoadMoreError] = useState('')
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState('')
+
+  // 空间动态状态
+  const [dynType, setDynType] = useState<DynamicTypeFilter>('all')
+  const [dynamics, setDynamics] = useState<DynamicItem[]>([])
+  const [dynTotal, setDynTotal] = useState(0)
+  const [dynNextCursor, setDynNextCursor] = useState('')
+  const [dynHasMore, setDynHasMore] = useState(false)
+  const [dynLoading, setDynLoading] = useState(false)
+  const [dynLoadingMore, setDynLoadingMore] = useState(false)
+  const [dynError, setDynError] = useState('')
+  const [deletingDynId, setDeletingDynId] = useState('')
+
+  // 关注与粉丝列表状态
+  const [relations, setRelations] = useState<FollowRelationItem[]>([])
+  const [relTotal, setRelTotal] = useState(0)
+  const [relNextCursor, setRelNextCursor] = useState('')
+  const [relHasMore, setRelHasMore] = useState(false)
+  const [relLoading, setRelLoading] = useState(false)
+  const [relLoadingMore, setRelLoadingMore] = useState(false)
+  const [relError, setRelError] = useState('')
 
   // 收藏夹状态
   const [folders, setFolders] = useState<FavoriteFolder[]>([])
@@ -83,18 +172,25 @@ export function SpacePage() {
     }
     let cancelled = false
     setVideosLoading(true)
+    setVideosLoadMoreError('')
+    setVideoNextCursor('')
+    setVideoHasMore(false)
     videoApi
-      .listUserVideos(id, { sort: 'latest', page: 1, page_size: 20 })
+      .listUserVideos(id, { sort: videoSort, page_size: SPACE_VIDEO_PAGE_SIZE })
       .then((res) => {
         if (!cancelled) {
           setVideos(res.items)
           setVideoTotal(res.total)
+          setVideoNextCursor(res.next_cursor || '')
+          setVideoHasMore(Boolean(res.has_more && res.next_cursor))
         }
       })
       .catch(() => {
         if (!cancelled) {
           setVideos([])
           setVideoTotal(0)
+          setVideoNextCursor('')
+          setVideoHasMore(false)
         }
       })
       .finally(() => {
@@ -105,7 +201,180 @@ export function SpacePage() {
     return () => {
       cancelled = true
     }
-  }, [id, profile])
+  }, [id, profile?.id, videoSort])
+
+  // 加载空间动态
+  useEffect(() => {
+    if (!id || !profile?.id || activeTab !== 'dynamics') {
+      return
+    }
+    let cancelled = false
+    setDynLoading(true)
+    setDynError('')
+    setDynNextCursor('')
+    setDynHasMore(false)
+    socialApi
+      .listUserDynamics(id, { type: dynType, page_size: SPACE_SOCIAL_PAGE_SIZE })
+      .then((res) => {
+        if (!cancelled) {
+          setDynamics(res.items)
+          setDynTotal(res.total)
+          setDynNextCursor(res.next_cursor || '')
+          setDynHasMore(Boolean(res.has_more && res.next_cursor))
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDynamics([])
+          setDynTotal(0)
+          setDynError(err instanceof ApiError ? err.message : '加载空间动态失败')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setDynLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [id, profile?.id, activeTab, dynType])
+
+  // 加载关注 / 粉丝列表
+  useEffect(() => {
+    if (!id || !profile?.id || (activeTab !== 'following' && activeTab !== 'followers')) {
+      return
+    }
+    let cancelled = false
+    setRelLoading(true)
+    setRelError('')
+    setRelNextCursor('')
+    setRelHasMore(false)
+    const request =
+      activeTab === 'following'
+        ? socialApi.listFollowing(id, { page_size: SPACE_SOCIAL_PAGE_SIZE })
+        : socialApi.listFollowers(id, { page_size: SPACE_SOCIAL_PAGE_SIZE })
+    request
+      .then((res) => {
+        if (!cancelled) {
+          setRelations(res.items)
+          setRelTotal(res.total)
+          setRelNextCursor(res.next_cursor || '')
+          setRelHasMore(Boolean(res.has_more && res.next_cursor))
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setRelations([])
+          setRelTotal(0)
+          setRelError(err instanceof ApiError ? err.message : '加载关系列表失败')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setRelLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [id, profile?.id, activeTab])
+
+  const handleLoadMoreDynamics = async () => {
+    if (!id || dynLoadingMore || !dynHasMore || !dynNextCursor) {
+      return
+    }
+    setDynLoadingMore(true)
+    setDynError('')
+    try {
+      const res = await socialApi.listUserDynamics(id, {
+        type: dynType,
+        cursor: dynNextCursor,
+        page_size: SPACE_SOCIAL_PAGE_SIZE,
+      })
+      setDynamics((prev) => appendUniqueById(prev, res.items))
+      setDynTotal(res.total)
+      setDynNextCursor(res.next_cursor || '')
+      setDynHasMore(Boolean(res.has_more && res.next_cursor))
+    } catch {
+      setDynError('加载更多动态失败，请重试')
+    } finally {
+      setDynLoadingMore(false)
+    }
+  }
+
+  const handleDeleteSpaceDynamic = async (item: DynamicItem) => {
+    if (!window.confirm('确认删除这条动态吗？删除后无法恢复。')) {
+      return
+    }
+    setDeletingDynId(item.id)
+    try {
+      await socialApi.deleteDynamic(item.id)
+      setDynamics((prev) => prev.filter((entry) => entry.id !== item.id))
+      setDynTotal((prev) => Math.max(0, prev - 1))
+    } catch (err) {
+      setDynError(err instanceof ApiError ? err.message : '删除动态失败')
+    } finally {
+      setDeletingDynId('')
+    }
+  }
+
+  const handleLoadMoreRelations = async () => {
+    if (
+      !id ||
+      relLoadingMore ||
+      !relHasMore ||
+      !relNextCursor ||
+      (activeTab !== 'following' && activeTab !== 'followers')
+    ) {
+      return
+    }
+    setRelLoadingMore(true)
+    setRelError('')
+    try {
+      const res =
+        activeTab === 'following'
+          ? await socialApi.listFollowing(id, {
+              cursor: relNextCursor,
+              page_size: SPACE_SOCIAL_PAGE_SIZE,
+            })
+          : await socialApi.listFollowers(id, {
+              cursor: relNextCursor,
+              page_size: SPACE_SOCIAL_PAGE_SIZE,
+            })
+      setRelations((prev) => appendUniqueRelations(prev, res.items))
+      setRelTotal(res.total)
+      setRelNextCursor(res.next_cursor || '')
+      setRelHasMore(Boolean(res.has_more && res.next_cursor))
+    } catch {
+      setRelError('加载更多用户失败，请重试')
+    } finally {
+      setRelLoadingMore(false)
+    }
+  }
+
+  const handleLoadMoreVideos = async () => {
+    if (!id || videosLoadingMore || !videoHasMore || !videoNextCursor) {
+      return
+    }
+    setVideosLoadingMore(true)
+    setVideosLoadMoreError('')
+    try {
+      const res = await videoApi.listUserVideos(id, {
+        sort: videoSort,
+        cursor: videoNextCursor,
+        page_size: SPACE_VIDEO_PAGE_SIZE,
+      })
+      setVideos((prev) => appendUniqueVideos(prev, res.items))
+      setVideoTotal(res.total)
+      setVideoNextCursor(res.next_cursor || '')
+      setVideoHasMore(Boolean(res.has_more && res.next_cursor))
+    } catch {
+      setVideosLoadMoreError('加载更多投稿失败，请重试')
+    } finally {
+      setVideosLoadingMore(false)
+    }
+  }
 
   const loadFolders = useCallback(async () => {
     if (!id || !profile) {
@@ -163,10 +432,10 @@ export function SpacePage() {
   }, [activeTab, selectedFolderId])
 
   const switchTab = (tab: SpaceTab) => {
-    if (tab === 'favorites') {
-      setSearchParams({ tab: 'favorites' })
-    } else {
+    if (tab === 'videos') {
       setSearchParams({})
+    } else {
+      setSearchParams({ tab })
     }
   }
 
@@ -266,7 +535,7 @@ export function SpacePage() {
                 </div>
               </div>
 
-              {isSelf && (
+              {isSelf ? (
                 <div className="space-banner__actions">
                   <Link to="/upload?tab=manage" className="space-banner__btn space-banner__btn--ghost">
                     稿件管理
@@ -274,6 +543,18 @@ export function SpacePage() {
                   <Link to="/account" className="space-banner__btn">
                     编辑资料
                   </Link>
+                </div>
+              ) : (
+                <div className="space-banner__actions">
+                  <FollowButton
+                    targetUserId={profile.id}
+                    fetchStatus
+                    onChanged={(result) =>
+                      setProfile((prev) =>
+                        prev ? { ...prev, follower_count: result.follower_count } : prev,
+                      )
+                    }
+                  />
                 </div>
               )}
             </section>
@@ -289,39 +570,101 @@ export function SpacePage() {
                 </button>
                 <button
                   type="button"
+                  className={`space-tab ${activeTab === 'dynamics' ? 'space-tab--active' : ''}`}
+                  onClick={() => switchTab('dynamics')}
+                >
+                  动态
+                </button>
+                <button
+                  type="button"
                   className={`space-tab ${activeTab === 'favorites' ? 'space-tab--active' : ''}`}
                   onClick={() => switchTab('favorites')}
                 >
                   收藏
                 </button>
+                <button
+                  type="button"
+                  className={`space-tab ${activeTab === 'following' ? 'space-tab--active' : ''}`}
+                  onClick={() => switchTab('following')}
+                >
+                  关注 ({profile.following_count})
+                </button>
+                <button
+                  type="button"
+                  className={`space-tab ${activeTab === 'followers' ? 'space-tab--active' : ''}`}
+                  onClick={() => switchTab('followers')}
+                >
+                  粉丝 ({profile.follower_count})
+                </button>
               </div>
 
               <div className="space-stats">
-                <div className="space-stat">
+                <button
+                  type="button"
+                  className="space-stat"
+                  onClick={() => switchTab('following')}
+                >
                   <span className="space-stat__label">关注数</span>
                   <span className="space-stat__num">{profile.following_count}</span>
-                </div>
-                <div className="space-stat">
+                </button>
+                <button
+                  type="button"
+                  className="space-stat"
+                  onClick={() => switchTab('followers')}
+                >
                   <span className="space-stat__label">粉丝数</span>
                   <span className="space-stat__num">{profile.follower_count}</span>
-                </div>
+                </button>
               </div>
             </section>
 
             {activeTab === 'videos' ? (
               <section className="space-body">
                 <div className="space-card">
-                  <h2 className="space-card__title">TA 的视频投稿（{videoTotal}）</h2>
+                  <div className="space-card__header">
+                    <h2 className="space-card__title">TA 的视频投稿（{videoTotal}）</h2>
+                    <div className="space-sort-tabs">
+                      {SPACE_SORT_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={`space-sort-btn ${videoSort === opt.value ? 'space-sort-btn--active' : ''}`}
+                          onClick={() => setVideoSort(opt.value)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   {videosLoading ? (
                     <div className="space-empty">正在加载视频列表...</div>
                   ) : videos.length === 0 ? (
                     <div className="space-empty">暂无已发布的投稿视频</div>
                   ) : (
-                    <div className="space-videos-grid">
-                      {videos.map((item) => (
-                        <VideoCard key={item.bv_id} video={item} />
-                      ))}
-                    </div>
+                    <>
+                      <div className="space-videos-grid">
+                        {videos.map((item) => (
+                          <VideoCard key={item.bv_id} video={item} />
+                        ))}
+                      </div>
+                      <div className="space-load-more">
+                        {videosLoadMoreError && (
+                          <span className="space-load-more__error">{videosLoadMoreError}</span>
+                        )}
+                        {videoHasMore ? (
+                          <button
+                            type="button"
+                            className="space-load-more__btn"
+                            disabled={videosLoadingMore}
+                            onClick={() => void handleLoadMoreVideos()}
+                          >
+                            {videosLoadingMore ? '正在加载更多...' : '加载更多'}
+                          </button>
+                        ) : (
+                          <span className="space-load-more__end">已经到底啦</span>
+                        )}
+                      </div>
+                    </>
                   )}
                 </div>
 
@@ -333,6 +676,160 @@ export function SpacePage() {
                     <div>注册时间：{profile.created_at.slice(0, 10)}</div>
                   </div>
                 </aside>
+              </section>
+            ) : activeTab === 'dynamics' ? (
+              <section className="space-body">
+                <div className="space-card">
+                  <div className="space-card__header">
+                    <h2 className="space-card__title">
+                      {isSelf ? '我的动态' : 'TA 的动态'}（{dynTotal}）
+                    </h2>
+                    <div className="space-sort-tabs">
+                      {SPACE_DYNAMIC_TYPES.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={`space-sort-btn ${dynType === opt.value ? 'space-sort-btn--active' : ''}`}
+                          onClick={() => setDynType(opt.value)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {dynLoading ? (
+                    <div className="space-empty">正在加载动态...</div>
+                  ) : dynError && dynamics.length === 0 ? (
+                    <div className="space-empty">{dynError}</div>
+                  ) : dynamics.length === 0 ? (
+                    <div className="space-empty">暂无动态内容</div>
+                  ) : (
+                    <>
+                      <div className="space-dynamics-list">
+                        {dynamics.map((item) => (
+                          <DynamicCard
+                            key={item.id}
+                            item={item}
+                            canDelete={isSelf}
+                            deleting={deletingDynId === item.id}
+                            onDelete={(target) => void handleDeleteSpaceDynamic(target)}
+                          />
+                        ))}
+                      </div>
+                      <div className="space-load-more">
+                        {dynError && <span className="space-load-more__error">{dynError}</span>}
+                        {dynHasMore && dynNextCursor ? (
+                          <button
+                            type="button"
+                            className="space-load-more__btn"
+                            disabled={dynLoadingMore}
+                            onClick={() => void handleLoadMoreDynamics()}
+                          >
+                            {dynLoadingMore ? '正在加载更多...' : '加载更多'}
+                          </button>
+                        ) : (
+                          <span className="space-load-more__end">已经到底啦</span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <aside className="space-card">
+                  <h2 className="space-card__title">动态广场</h2>
+                  <div className="space-meta-list">
+                    <p>前往动态广场发布图文动态或查看全部关注的最新更新。</p>
+                    <Link to="/dynamics" className="space-side-cta">
+                      进入动态广场
+                    </Link>
+                  </div>
+                </aside>
+              </section>
+            ) : activeTab === 'following' || activeTab === 'followers' ? (
+              <section className="space-social-wrap">
+                <div className="space-card">
+                  <h2 className="space-card__title">
+                    {activeTab === 'following'
+                      ? `${isSelf ? '我的关注' : 'TA 的关注'}（${relTotal}）`
+                      : `${isSelf ? '我的粉丝' : 'TA 的粉丝'}（${relTotal}）`}
+                  </h2>
+                  {relLoading ? (
+                    <div className="space-empty">正在加载用户列表...</div>
+                  ) : relError && relations.length === 0 ? (
+                    <div className="space-empty">{relError}</div>
+                  ) : relations.length === 0 ? (
+                    <div className="space-empty">
+                      {activeTab === 'following' ? '还没有关注任何 UP 主' : '还没有粉丝'}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-rel-list">
+                        {relations.map((rel) => (
+                          <div key={rel.user.id} className="space-rel-item">
+                            <Link to={`/space/${rel.user.id}`} className="space-rel-item__user">
+                              <UserAvatar
+                                src={rel.user.avatar_url}
+                                nickname={rel.user.nickname}
+                                size={48}
+                              />
+                              <div className="space-rel-item__info">
+                                <div className="space-rel-item__name">{rel.user.nickname}</div>
+                                <div className="space-rel-item__bio">
+                                  {rel.user.bio || `粉丝 ${rel.user.follower_count} · 关注 ${rel.user.following_count}`}
+                                </div>
+                              </div>
+                            </Link>
+                            <FollowButton
+                              targetUserId={rel.user.id}
+                              initialFollowing={rel.is_following}
+                              initialMutual={rel.is_mutual}
+                              size="sm"
+                              onChanged={(result) => {
+                                setRelations((prev) =>
+                                  prev.map((item) =>
+                                    item.user.id === rel.user.id
+                                      ? {
+                                          ...item,
+                                          is_following: result.is_following,
+                                          is_mutual: result.is_mutual,
+                                          user: {
+                                            ...item.user,
+                                            follower_count: result.follower_count,
+                                          },
+                                        }
+                                      : item,
+                                  ),
+                                )
+                                if (isSelf) {
+                                  setProfile((prev) =>
+                                    prev
+                                      ? { ...prev, following_count: result.following_count }
+                                      : prev,
+                                  )
+                                }
+                              }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      <div className="space-load-more">
+                        {relError && <span className="space-load-more__error">{relError}</span>}
+                        {relHasMore && relNextCursor ? (
+                          <button
+                            type="button"
+                            className="space-load-more__btn"
+                            disabled={relLoadingMore}
+                            onClick={() => void handleLoadMoreRelations()}
+                          >
+                            {relLoadingMore ? '正在加载更多...' : '加载更多'}
+                          </button>
+                        ) : (
+                          <span className="space-load-more__end">已经到底啦</span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
               </section>
             ) : (
               <section className="space-fav-layout">

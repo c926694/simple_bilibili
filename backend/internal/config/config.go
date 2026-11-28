@@ -12,14 +12,24 @@ import (
 )
 
 type Config struct {
-	App      App      `mapstructure:"app"`
-	MySQL    MySQL    `mapstructure:"mysql"`
-	Redis    Redis    `mapstructure:"redis"`
-	MinIO    MinIO    `mapstructure:"minio"`
-	RocketMQ RocketMQ `mapstructure:"rocketmq"`
-	JWT      JWT      `mapstructure:"jwt"`
-	FFmpeg   FFmpeg   `mapstructure:"ffmpeg"`
-	Upload   Upload   `mapstructure:"upload"`
+	Social    Social    `mapstructure:"social"`
+	App       App       `mapstructure:"app"`
+	MySQL     MySQL     `mapstructure:"mysql"`
+	Redis     Redis     `mapstructure:"redis"`
+	MinIO     MinIO     `mapstructure:"minio"`
+	RocketMQ  RocketMQ  `mapstructure:"rocketmq"`
+	JWT       JWT       `mapstructure:"jwt"`
+	FFmpeg    FFmpeg    `mapstructure:"ffmpeg"`
+	Upload    Upload    `mapstructure:"upload"`
+	Recommend Recommend `mapstructure:"recommend"`
+}
+
+type Recommend struct {
+	HotRefreshInterval time.Duration `mapstructure:"hot_refresh_interval" validate:"gt=0"`
+}
+
+type Social struct {
+	FanoutThreshold int `mapstructure:"fanout_threshold" validate:"gte=1"`
 }
 
 type App struct {
@@ -87,6 +97,8 @@ func Load(path string) (Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AllowEmptyEnv(true)
 	v.AutomaticEnv()
+	v.SetDefault("social.fanout_threshold", 5000)
+	v.SetDefault("recommend.hot_refresh_interval", "5m")
 	v.SetDefault("ffmpeg.task_timeout", "10m")
 	v.SetDefault("upload.cleanup_interval", "1h")
 	v.SetDefault("upload.task_expire_after", "24h")

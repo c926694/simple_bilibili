@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { interactionApi } from '../../api/interaction'
+import { socialApi, UNREAD_COUNT_CHANGED_EVENT } from '../../api/social'
 import { useAuth } from '../../context/AuthContext'
+import type { NotificationUnreadCount } from '../../types/social'
 import { UserAvatar } from '../UserAvatar/UserAvatar'
 import './BiliHeader.css'
 
-const MAIN_NAV_LINKS = ['首页', '番剧', '直播', '游戏中心', '会员购', '漫画', '赛事']
+const MAIN_NAV_LINKS = ['番剧', '直播', '游戏中心', '会员购', '漫画', '赛事']
 
 interface BiliHeaderProps {
   withBanner?: boolean
@@ -18,10 +20,12 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
   const [scrolled, setScrolled] = useState(false)
   const [keyword, setKeyword] = useState('')
   const [checkedInToday, setCheckedInToday] = useState(false)
+  const [unreadTotal, setUnreadTotal] = useState(0)
 
   useEffect(() => {
     if (!user) {
       setCheckedInToday(false)
+      setUnreadTotal(0)
       return
     }
     let cancelled = false
@@ -36,11 +40,30 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
         }
       })
       .catch(() => {})
+    socialApi
+      .getUnreadNotificationCount()
+      .then((res) => {
+        if (!cancelled) {
+          setUnreadTotal(res.total)
+        }
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id])
+
+  useEffect(() => {
+    const handleUnreadUpdate = (event: Event) => {
+      const custom = event as CustomEvent<NotificationUnreadCount>
+      if (custom.detail && typeof custom.detail.total === 'number') {
+        setUnreadTotal(custom.detail.total)
+      }
+    }
+    window.addEventListener(UNREAD_COUNT_CHANGED_EVENT, handleUnreadUpdate)
+    return () => window.removeEventListener(UNREAD_COUNT_CHANGED_EVENT, handleUnreadUpdate)
+  }, [])
 
   useEffect(() => {
     const q = new URLSearchParams(location.search).get('q')
@@ -83,8 +106,8 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
     <header className="bili-header-wrap">
       <div className={`bili-topbar ${isSolid ? 'bili-topbar--solid' : 'bili-topbar--transparent'}`}>
         <div className="bili-topbar__left">
-          <Link to="/" className="bili-brand">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <Link to="/" className={`bili-brand ${!isSolid ? 'bili-brand--home' : ''}`}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
                 d="M7.5 3.5L10 6.5M16.5 3.5L14 6.5"
                 stroke="currentColor"
@@ -95,10 +118,17 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
               <circle cx="9" cy="13" r="1.4" fill="currentColor" />
               <circle cx="15" cy="13" r="1.4" fill="currentColor" />
             </svg>
-            <span>bilibili</span>
+            <span>{isSolid ? 'bilibili' : '首页'}</span>
           </Link>
 
           <ul className="bili-nav-links">
+            {isSolid && (
+              <li>
+                <Link to="/" className="bili-nav-link">
+                  首页
+                </Link>
+              </li>
+            )}
             {MAIN_NAV_LINKS.map((item) => (
               <li key={item}>
                 <Link to="/" className="bili-nav-link">
@@ -152,17 +182,17 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
                     )}
                   </div>
                   <div className="bili-profile-card__stats">
-                    <Link to={`/space/${user.id}`}>
+                    <Link to={`/space/${user.id}?tab=following`}>
                       <div className="bili-profile-card__stat-num">{user.following_count}</div>
                       <div className="bili-profile-card__stat-label">关注</div>
                     </Link>
-                    <Link to={`/space/${user.id}`}>
+                    <Link to={`/space/${user.id}?tab=followers`}>
                       <div className="bili-profile-card__stat-num">{user.follower_count}</div>
                       <div className="bili-profile-card__stat-label">粉丝</div>
                     </Link>
-                    <Link to={`/space/${user.id}`}>
-                      <div className="bili-profile-card__stat-num">0</div>
-                      <div className="bili-profile-card__stat-label">动态</div>
+                    <Link to="/dynamics">
+                      <div className="bili-profile-card__stat-num">动态</div>
+                      <div className="bili-profile-card__stat-label">关注流</div>
                     </Link>
                   </div>
                   <div className="bili-profile-card__menu">
@@ -244,6 +274,48 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
           <button
             type="button"
             className="bili-icon-entry bili-icon-entry--secondary"
+            onClick={() => (user ? navigate('/messages') : openAuthModal('login'))}
+          >
+            <span className="bili-icon-entry__icon-wrap">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.8" />
+                <path
+                  d="M4.5 7.5L12 13l7.5-5.5"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              {unreadTotal > 0 && (
+                <span className="bili-icon-entry__badge" aria-label={`未读消息 ${unreadTotal} 条`}>
+                  {unreadTotal > 99 ? '99+' : unreadTotal}
+                </span>
+              )}
+            </span>
+            <span>消息</span>
+          </button>
+
+          <button
+            type="button"
+            className="bili-icon-entry bili-icon-entry--secondary"
+            onClick={() => (user ? navigate('/dynamics') : openAuthModal('login'))}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M12 4.5a7.5 7.5 0 107.5 7.5"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              />
+              <circle cx="17.5" cy="6.5" r="2.2" fill="currentColor" />
+            </svg>
+            <span>动态</span>
+          </button>
+
+          <button
+            type="button"
+            className="bili-icon-entry bili-icon-entry--secondary"
             onClick={() => (user ? navigate(`/space/${user.id}?tab=favorites`) : openAuthModal('login'))}
           >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -271,6 +343,23 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
 
           <button
             type="button"
+            className="bili-icon-entry bili-icon-entry--secondary"
+            onClick={() => (user ? navigate('/upload?tab=manage') : openAuthModal('login'))}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M12 3a6 6 0 00-3.5 10.9c.5.4.8 1 .8 1.6V17h5.4v-1.5c0-.6.3-1.2.8-1.6A6 6 0 0012 3z"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinejoin="round"
+              />
+              <path d="M9.8 20h4.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+            <span>创作中心</span>
+          </button>
+
+          <button
+            type="button"
             className="bili-upload-btn"
             onClick={() => (user ? navigate('/upload') : openAuthModal('login'))}
           >
@@ -292,21 +381,65 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
         <div className="bili-banner">
           <svg
             className="bili-banner__decor"
-            viewBox="0 0 1440 155"
-            preserveAspectRatio="none"
+            viewBox="0 0 1600 165"
+            preserveAspectRatio="xMidYMid slice"
             aria-hidden="true"
           >
-            <circle cx="240" cy="40" r="90" fill="#ffffff" fillOpacity="0.16" />
-            <circle cx="1160" cy="24" r="110" fill="#ffffff" fillOpacity="0.18" />
+            <defs>
+              <linearGradient id="biliSky" x1="0" y1="0" x2="1" y2="0.8">
+                <stop offset="0%" stopColor="#1d2f44" />
+                <stop offset="32%" stopColor="#3c5f7c" />
+                <stop offset="68%" stopColor="#8c7a5b" />
+                <stop offset="100%" stopColor="#c48a47" />
+              </linearGradient>
+              <radialGradient id="biliSun" cx="62%" cy="55%" r="34%">
+                <stop offset="0%" stopColor="#ffe5a3" stopOpacity="0.9" />
+                <stop offset="55%" stopColor="#f3b664" stopOpacity="0.35" />
+                <stop offset="100%" stopColor="#f3b664" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id="biliTopMask" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#0f172a" stopOpacity="0.52" />
+                <stop offset="55%" stopColor="#0f172a" stopOpacity="0.12" />
+                <stop offset="100%" stopColor="#0f172a" stopOpacity="0.18" />
+              </linearGradient>
+            </defs>
+            <rect width="1600" height="165" fill="url(#biliSky)" />
+            <rect width="1600" height="165" fill="url(#biliSun)" />
             <path
-              d="M0 128 C260 88, 520 152, 820 118 C1080 90, 1280 138, 1440 112 L1440 155 L0 155 Z"
-              fill="#ffffff"
-              fillOpacity="0.22"
+              d="M0 124 Q180 76 370 112 T780 96 T1220 110 T1600 84 L1600 165 L0 165 Z"
+              fill="#354b43"
+              fillOpacity="0.48"
             />
+            <path
+              d="M0 142 Q260 104 540 132 T1060 118 T1600 134 L1600 165 L0 165 Z"
+              fill="#5d4b34"
+              fillOpacity="0.55"
+            />
+            <path
+              d="M660 165 C720 134, 830 124, 920 165 Z"
+              fill="#e4c38e"
+              fillOpacity="0.45"
+            />
+            <g fill="#e59a38" fillOpacity="0.45">
+              <circle cx="145" cy="96" r="34" />
+              <circle cx="210" cy="82" r="44" />
+              <circle cx="275" cy="102" r="32" />
+              <circle cx="1170" cy="88" r="42" />
+              <circle cx="1245" cy="74" r="50" />
+              <circle cx="1335" cy="96" r="38" />
+              <circle cx="1450" cy="84" r="46" />
+            </g>
+            <g fill="#f7cf6d" fillOpacity="0.32">
+              <circle cx="185" cy="108" r="24" />
+              <circle cx="430" cy="104" r="28" />
+              <circle cx="1095" cy="106" r="26" />
+              <circle cx="1290" cy="104" r="30" />
+            </g>
+            <rect width="1600" height="165" fill="url(#biliTopMask)" />
           </svg>
           <div className="bili-banner__inner">
-            <Link to="/" className="bili-banner__logo">
-              <svg width="38" height="38" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+            <Link to="/" className="bili-banner__logo" aria-label="bilibili 首页">
+              <svg width="36" height="36" viewBox="0 0 40 40" fill="none" aria-hidden="true">
                 <path
                   d="M12.5 6.5L16.8 11.2M27.5 6.5L23.2 11.2"
                   stroke="#FFFFFF"

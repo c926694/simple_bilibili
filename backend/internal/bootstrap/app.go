@@ -27,16 +27,19 @@ import (
 )
 
 type App struct {
-	Modules   Modules
-	config    config.App
-	ffmpeg    config.FFmpeg
-	messaging config.RocketMQ
-	db        *sqlx.DB
-	redis     *redis.Client
-	producer  *rocketmq.Producer
-	tokens    *jwt.Manager
-	logger    *slog.Logger
-	hub       *ws.Hub
+	Modules          Modules
+	config           config.App
+	ffmpeg           config.FFmpeg
+	recommend        config.Recommend
+	messaging        config.RocketMQ
+	db               *sqlx.DB
+	redis            *redis.Client
+	producer         *rocketmq.Producer
+	behaviorProducer *rocketmq.Producer
+	behavior         *mq.BehaviorPublisher
+	tokens           *jwt.Manager
+	logger           *slog.Logger
+	hub              *ws.Hub
 }
 
 func Run(serve func(*App, context.Context) error) (err error) {
@@ -84,24 +87,32 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	if err != nil {
 		return nil, errors.Join(err, client.Close(), db.Close())
 	}
+	behaviorProducer, err := rocketmq.NewProducer(ctx, cfg.RocketMQ, mq.UserBehaviorProducerGroup)
+	if err != nil {
+		return nil, errors.Join(err, producer.Close(), client.Close(), db.Close())
+	}
 	tokens := jwt.New(cfg.JWT)
 	appLogger := logger.New(cfg.App.Mode)
+	behavior := mq.NewBehaviorPublisher(behaviorProducer, ids, appLogger)
 	hub := ws.NewHub()
 	return &App{
-		Modules:   NewModules(db, client, objects, producer, tokens, ids, appLogger, hub, cfg.Upload),
-		config:    cfg.App,
-		ffmpeg:    cfg.FFmpeg,
-		messaging: cfg.RocketMQ,
-		db:        db,
-		redis:     client,
-		producer:  producer,
-		tokens:    tokens,
-		logger:    appLogger,
-		hub:       hub,
+		Modules:          NewModules(db, client, objects, producer, behavior, tokens, ids, appLogger, hub, cfg.Upload, cfg.Social),
+		config:           cfg.App,
+		ffmpeg:           cfg.FFmpeg,
+		recommend:        cfg.Recommend,
+		messaging:        cfg.RocketMQ,
+		db:               db,
+		redis:            client,
+		producer:         producer,
+		behaviorProducer: behaviorProducer,
+		behavior:         behavior,
+		tokens:           tokens,
+		logger:           appLogger,
+		hub:              hub,
 	}, nil
 }
 
 func (a *App) Close() error {
 	a.hub.Close()
-	return errors.Join(a.producer.Close(), a.redis.Close(), a.db.Close())
+	return errors.Join(a.behaviorProducer.Close(), a.producer.Close(), a.redis.Close(), a.db.Close())
 }

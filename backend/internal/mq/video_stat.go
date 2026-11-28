@@ -9,5 +9,5 @@ type VideoStatDelta struct {
 	CoinDelta     int64 `json:"coin_delta" db:"coin_delta"`
 	FavoriteDelta int64 `json:"favorite_delta" db:"favorite_delta"`
 	ShareDelta    int64 `json:"share_delta" db:"share_delta"`
-	CommentDelta  int64 `json:"comment_delta"`
+	CommentDelta  int64 `json:"comment_delta" db:"comment_delta"`
 }

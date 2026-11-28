@@ -25,6 +25,15 @@ const UploadPage = lazy(() =>
 const HistoryPage = lazy(() =>
   import('./pages/HistoryPage/HistoryPage').then((m) => ({ default: m.HistoryPage })),
 )
+const DynamicsPage = lazy(() =>
+  import('./pages/DynamicsPage/DynamicsPage').then((m) => ({ default: m.DynamicsPage })),
+)
+const MessagesPage = lazy(() =>
+  import('./pages/MessagesPage/MessagesPage').then((m) => ({ default: m.MessagesPage })),
+)
+const RankingsPage = lazy(() =>
+  import('./pages/RankingsPage/RankingsPage').then((m) => ({ default: m.RankingsPage })),
+)
 
 export default function App() {
   return (
@@ -41,6 +50,9 @@ export default function App() {
               <Route path="/space/:id" element={<SpacePage />} />
               <Route path="/upload" element={<UploadPage />} />
               <Route path="/history" element={<HistoryPage />} />
+              <Route path="/dynamics" element={<DynamicsPage />} />
+              <Route path="/messages" element={<MessagesPage />} />
+              <Route path="/rankings" element={<RankingsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>

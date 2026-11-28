@@ -1,0 +1,43 @@
+name: simple-bilibili-loadtest
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: loadtest_root_password
+      MYSQL_DATABASE: simple_bilibili_load_test
+      MYSQL_USER: loadtest
+      MYSQL_PASSWORD: local_loadtest_password
+    ports: ["127.0.0.1:41861:3306"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -uloadtest -p$$MYSQL_PASSWORD -D $$MYSQL_DATABASE -e 'SELECT 1'"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+  redis:
+    image: redis:7.4-alpine
+    ports: ["127.0.0.1:41862:6379"]
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:b9b1cce81a4a6cc9bf250e68d621cc0b9fb8ed15aefe18fcd1840525eab6a81a
+    user: "0:0"
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: loadtest_minio
+      MINIO_ROOT_PASSWORD: local_loadtest_minio_password
+    ports: ["127.0.0.1:41863:9000"]
+  namesrv:
+    image: apache/rocketmq:5.3.4
+    command: ["sh", "mqnamesrv"]
+    environment:
+      JAVA_OPT_EXT: "-Xms256m -Xmx256m"
+    ports: ["127.0.0.1:41864:9876"]
+  broker:
+    image: apache/rocketmq:5.3.4
+    user: "0:0"
+    depends_on: [namesrv]
+    command: ["sh", "mqbroker", "-c", "/home/rocketmq/loadtest-broker.conf"]
+    environment:
+      JAVA_OPT_EXT: "-Xms512m -Xmx512m -Xmn256m"
+    volumes:
+      - ./broker.conf:/home/rocketmq/loadtest-broker.conf:ro
+      - ./init-topics.sh:/home/rocketmq/loadtest-init-topics.sh:ro
+    ports: ["127.0.0.1:41865:41865"]

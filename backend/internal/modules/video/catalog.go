@@ -1,19 +1,18 @@
 package video
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"sort"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
 	"simple_bilibili/backend/internal/pkg/errcode"
+	"simple_bilibili/backend/internal/pkg/pagination"
 )
 
 func (s *Service) Categories(ctx context.Context) ([]categoryListing, error) {
@@ -24,21 +23,28 @@ func (s *Service) List(ctx context.Context, filter listFilter) (videoPage, error
 	var rows []video
 	var total int64
 	var err error
-	if filter.Sort == "latest" {
+	if filter.Sort == pagination.Latest {
 		rows, total, err = s.store.latest(ctx, filter)
+	} else if filter.unfilteredPublic() {
+		rows, total, err = s.scanRankedVideos(ctx, filter)
 	} else {
-		// 先筛选视频 ID，再批量读取统计并按计数排序。
 		rows, total, err = s.rankedVideos(ctx, filter)
 	}
 	if err != nil {
 		return videoPage{}, err
 	}
-	// 当前页关联的作者、分区、统计与选集分别批量查询。
-	items, err := s.buildItems(ctx, rows, filter.Mine)
+	result := videoPage{Total: total, PageSize: filter.Size, HasMore: len(rows) > filter.Size}
+	rows = rows[:min(len(rows), filter.Size)]
+	// 当前页的作者、分区、统计与选集分别批量查询。
+	result.Items, err = s.buildItems(ctx, rows, filter.Mine)
 	if err != nil {
 		return videoPage{}, err
 	}
-	return videoPage{Items: items, Total: total, Page: filter.Page, PageSize: filter.Size}, nil
+	if result.HasMore {
+		// 游标沿用查询时的排序值，避免组装期间变化的统计值改变翻页位置。
+		result.NextCursor, err = pagination.EncodeVideoCursor(pageCursor(filter, rows[len(rows)-1]))
+	}
+	return result, err
 }
 
 func (s *Service) Search(ctx context.Context, filter listFilter) (searchResult, error) {
@@ -46,64 +52,11 @@ func (s *Service) Search(ctx context.Context, filter listFilter) (searchResult, 
 	if err != nil {
 		return searchResult{}, err
 	}
-	users, total, err := s.users.SearchPublicUsers(ctx, filter.Keyword, filter.offset(), filter.Size)
+	users, total, err := s.users.SearchPublicUsers(ctx, filter.Keyword, 0, filter.Size)
 	if err != nil {
 		return searchResult{}, err
 	}
 	return searchResult{Videos: videos, Users: userPage{Items: users, Total: total}}, nil
-}
-
-func (s *Service) rankedVideos(ctx context.Context, f listFilter) ([]video, int64, error) {
-	ids, err := s.store.matchingIDs(ctx, f)
-	if err != nil {
-		return nil, 0, err
-	}
-	total := int64(len(ids))
-	if f.offset() >= total {
-		return []video{}, total, nil
-	}
-	stats := make(map[int64]statistic, len(ids))
-	for start := 0; start < len(ids); start += 1000 {
-		rows, err := s.store.statsByIDs(ctx, ids[start:min(start+1000, len(ids))])
-		if err != nil {
-			return nil, 0, err
-		}
-		for _, row := range rows {
-			stats[row.VideoID] = row
-		}
-	}
-	sort.Slice(ids, func(i, j int) bool {
-		left, right := stats[ids[i]], stats[ids[j]]
-		var order int
-		switch f.Sort {
-		case "play":
-			order = cmp.Compare(left.PlayCount, right.PlayCount)
-		case "danmaku":
-			order = cmp.Compare(left.DanmakuCount, right.DanmakuCount)
-		default:
-			order = cmp.Compare(left.HotScore, right.HotScore)
-		}
-		if order == 0 {
-			return ids[i] > ids[j]
-		}
-		return order > 0
-	})
-	window := ids[f.offset():min(f.offset()+int64(f.Size), total)]
-	rows, err := s.store.listByIDs(ctx, window)
-	if err != nil {
-		return nil, 0, err
-	}
-	byID := make(map[int64]video, len(rows))
-	for _, row := range rows {
-		byID[row.ID] = row
-	}
-	ordered := make([]video, 0, len(window))
-	for _, id := range window {
-		if row, ok := byID[id]; ok && (f.Mine || row.Status == statusPublished) {
-			ordered = append(ordered, row)
-		}
-	}
-	return ordered, total, nil
 }
 
 func (s *Service) buildItems(ctx context.Context, rows []video, withParts bool) ([]videoItem, error) {
@@ -152,7 +105,8 @@ func (s *Service) buildItems(ctx context.Context, rows []video, withParts bool) 
 	}
 	items := make([]videoItem, 0, len(rows))
 	for _, row := range rows {
-		item := videoItem{ID: row.ID, BVID: row.BVID, Title: row.Title, Description: row.Description, CoverURL: row.CoverURL,
+		item := videoItem{ID: row.ID, BVID: row.BVID, Title: row.Title, Description: row.Description,
+			CoverURL: row.CoverURL, CoverThumbURL: row.CoverThumbURL,
 			DurationSec: row.DurationSec, Status: row.Status, PublishedAt: row.PublishedAt, CreatedAt: row.CreatedAt,
 			Stat: statMap[row.ID]}
 		if withParts {
@@ -207,11 +161,11 @@ func (s *Service) DetailByCode(ctx context.Context, code string, viewer int64) (
 }
 
 func (s *Service) publicDetail(ctx context.Context, code string) (*videoDetail, error) {
-	data, version, err := s.store.cachedDetail(ctx, code)
-	if err != nil {
+	data, err := s.store.redis.Get(ctx, detailCacheKey(code)).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
 		return nil, err
 	}
-	if data != "" {
+	if err == nil {
 		var detail *videoDetail
 		if err := json.Unmarshal([]byte(data), &detail); err != nil {
 			return nil, fmt.Errorf("读取视频详情缓存: %w", err)
@@ -236,7 +190,7 @@ func (s *Service) publicDetail(ctx context.Context, code string) (*videoDetail, 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.cacheDetail(ctx, code, version, string(payload), ttl); err != nil {
+	if err := s.store.redis.Set(ctx, detailCacheKey(code), payload, ttl).Err(); err != nil {
 		return nil, err
 	}
 	return detail, nil
@@ -259,42 +213,6 @@ func (s *Service) buildDetail(ctx context.Context, row video) (videoDetail, erro
 	return videoDetail{videoItem: items[0], Parts: parts, Tags: tags[row.ID]}, nil
 }
 
-var setDetailIfCurrent = redis.NewScript(`
-local generation = redis.call('GET', KEYS[2]) or ''
-if generation == ARGV[1] then
-    redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
-end
-return 0
-`)
-
-func detailCacheKeys(code string) (string, string) {
-	prefix := "video:detail:{" + code + "}"
-	return prefix, prefix + ":generation"
-}
-
-func (s *Store) cachedDetail(ctx context.Context, code string) (string, string, error) {
-	key, generation := detailCacheKeys(code)
-	values, err := s.redis.MGet(ctx, key, generation).Result()
-	if err != nil {
-		return "", "", fmt.Errorf("读取视频详情缓存: %w", err)
-	}
-	data, _ := values[0].(string)
-	version, _ := values[1].(string)
-	return data, version, nil
-}
-
-func (s *Store) cacheDetail(ctx context.Context, code, version, data string, ttl time.Duration) error {
-	key, generation := detailCacheKeys(code)
-	return setDetailIfCurrent.Run(ctx, s.redis, []string{key, generation}, version, data, ttl.Milliseconds()).Err()
-}
-
-func (s *Store) invalidateDetail(ctx context.Context, code, version string) error {
-	key, generation := detailCacheKeys(code)
-	// 更新代号并删除缓存，阻止编辑前开始的读取写回旧内容。
-	_, err := s.redis.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		pipe.Set(ctx, generation, version, 10*time.Minute)
-		pipe.Del(ctx, key)
-		return nil
-	})
-	return err
+func detailCacheKey(code string) string {
+	return "video:detail:{" + code + "}"
 }

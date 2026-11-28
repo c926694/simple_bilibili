@@ -104,7 +104,11 @@ describe('UploadPage 封面本地预览与提交时上传', () => {
         return jsonResponse({ code: 0, data: [{ id: 1, name: '动画', sort_order: 1 }], msg: 'ok' })
       }
       if (url.startsWith('/api/v1/videos/mine') && method === 'GET') {
-        return jsonResponse({ code: 0, data: { items: [MY_VIDEO], total: 1 }, msg: 'ok' })
+        return jsonResponse({
+          code: 0,
+          data: { items: [MY_VIDEO], total: 1, page_size: 30, next_cursor: '', has_more: false },
+          msg: 'ok',
+        })
       }
       if (url === '/api/v1/uploads/image-presign' && method === 'POST') {
         return jsonResponse({

@@ -25,6 +25,7 @@ describe('video utils & VideoCard', () => {
             title: 'Go 与 FFmpeg 转码实战',
             description: '示例简介',
             cover_url: '/storage/covers/1/test.jpg',
+            cover_thumb_url: '/storage/covers/1/test_thumb.webp',
             duration_sec: 125,
             status: 3,
             published_at: '2026-11-27T10:00:00Z',
@@ -57,6 +58,10 @@ describe('video utils & VideoCard', () => {
     expect(screen.getByRole('link', { name: 'Go 与 FFmpeg 转码实战' })).toHaveAttribute(
       'href',
       '/video/BV1TestVideo01',
+    )
+    expect(screen.getByAltText('Go 与 FFmpeg 转码实战')).toHaveAttribute(
+      'src',
+      '/storage/covers/1/test_thumb.webp',
     )
   })
 })

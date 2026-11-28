@@ -17,17 +17,19 @@ const (
 )
 
 type video struct {
-	ID          int64      `db:"id"`
-	BVID        string     `db:"bv_id"`
-	AuthorID    int64      `db:"author_id"`
-	CategoryID  *int32     `db:"category_id"`
-	Title       string     `db:"title"`
-	Description string     `db:"description"`
-	CoverURL    string     `db:"cover_url"`
-	DurationSec int64      `db:"duration_sec"`
-	Status      uint8      `db:"status"`
-	PublishedAt *time.Time `db:"published_at"`
-	CreatedAt   time.Time  `db:"created_at"`
+	ID            int64      `db:"id"`
+	BVID          string     `db:"bv_id"`
+	AuthorID      int64      `db:"author_id"`
+	CategoryID    *int32     `db:"category_id"`
+	Title         string     `db:"title"`
+	Description   string     `db:"description"`
+	CoverURL      string     `db:"cover_url"`
+	CoverThumbURL string     `db:"cover_thumb_url"`
+	DurationSec   int64      `db:"duration_sec"`
+	Status        uint8      `db:"status"`
+	PublishedAt   *time.Time `db:"published_at"`
+	CreatedAt     time.Time  `db:"created_at"`
+	rank          statistic
 }
 
 type Category struct {
@@ -54,9 +56,11 @@ type part struct {
 	Title      string     `db:"title" json:"title"`
 	Duration   int        `db:"duration_sec" json:"duration_sec"`
 	RawKey     string     `db:"raw_object_key" json:"-"`
+	HLSMaster  *string    `db:"hls_master_url" json:"hls_master_url"`
 	HLS1080    *string    `db:"hls_1080p_url" json:"hls_1080p_url"`
 	HLS720     *string    `db:"hls_720p_url" json:"hls_720p_url"`
 	HLS480     *string    `db:"hls_480p_url" json:"hls_480p_url"`
+	HLS360     *string    `db:"hls_360p_url" json:"hls_360p_url"`
 	Status     uint8      `db:"transcode_status" json:"transcode_status"`
 	JobID      int64      `db:"transcode_job_id" json:"-"`
 	Attempt    int        `db:"transcode_attempt" json:"-"`

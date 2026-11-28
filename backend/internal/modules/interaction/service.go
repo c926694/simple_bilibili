@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/modules/user"
@@ -19,23 +20,18 @@ type Service struct {
 	videos    *video.Service
 	store     *Store
 	publisher *rocketmq.Producer
+	behavior  *mq.BehaviorPublisher
 	ids       *snowflake.Generator
 	logger    *slog.Logger
 	wake      chan struct{}
 }
 
-func NewService(users *user.Service, videos *video.Service, store *Store, publisher *rocketmq.Producer, ids *snowflake.Generator, logger *slog.Logger) *Service {
-	return &Service{users: users, videos: videos, store: store, publisher: publisher, ids: ids, logger: logger, wake: make(chan struct{}, 1)}
+func NewService(users *user.Service, videos *video.Service, store *Store, publisher *rocketmq.Producer, behavior *mq.BehaviorPublisher, ids *snowflake.Generator, logger *slog.Logger) *Service {
+	return &Service{users: users, videos: videos, store: store, publisher: publisher, behavior: behavior, ids: ids, logger: logger, wake: make(chan struct{}, 1)}
 }
 
-func (s *Service) userTx(ctx context.Context, userID int64, run func(context.Context) error) error {
-	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
-		// 同一用户的互动更新使用固定锁顺序，避免收藏夹删除与添加互相覆盖。
-		if err := s.users.LockForUpdate(ctx, userID); err != nil {
-			return err
-		}
-		return run(ctx)
-	})
+func (s *Service) writeInteraction(ctx context.Context, run func(context.Context) error) error {
+	err := tx.WithTx(ctx, s.store.db, run)
 	if err == nil {
 		s.wakeOutbox()
 	}
@@ -88,27 +84,28 @@ func (s *Service) Like(ctx context.Context, userID int64, bvid string, wanted bo
 		return likeResponse{}, err
 	}
 	result := likeResponse{Liked: wanted}
-	err = s.userTx(ctx, userID, func(ctx context.Context) error {
-		row, err := s.store.interaction(ctx, userID, video.ID)
+	err = s.writeInteraction(ctx, func(ctx context.Context) error {
+		// 根据数据库实际变更决定是否增加统计和发送通知。
+		changed, err := s.store.setLike(ctx, s.ids.Next(), userID, video.ID, wanted)
 		if err != nil {
 			return err
 		}
-		if row.Liked == wanted {
+		if !changed {
 			return nil
 		}
-		if row.ID == 0 {
-			row.ID = s.ids.Next()
-		}
-		row.Liked = wanted
 		result.Delta = -1
 		if wanted {
 			result.Delta = 1
-		}
-		if err := s.store.saveInteraction(ctx, row, userID, video.ID); err != nil {
-			return err
+			// 通知与首次添加的点赞一起提交。
+			if err := s.enqueueVideoLike(ctx, userID, video); err != nil {
+				return err
+			}
 		}
 		return s.delta(ctx, video.ID, result.Delta, 0, 0, 0)
 	})
+	if err == nil && result.Delta == 1 {
+		s.behavior.Report(ctx, userID, video.ID, mq.BehaviorLike)
+	}
 	return result, err
 }
 
@@ -121,7 +118,12 @@ func (s *Service) Coin(ctx context.Context, userID int64, bvid string, count int
 		return coinResponse{}, errcode.CannotCoinOwnVideo
 	}
 	var result coinResponse
-	err = s.userTx(ctx, userID, func(ctx context.Context) error {
+	var debited bool
+	err = s.writeInteraction(ctx, func(ctx context.Context) error {
+		// 同一账户的扣款串行读取投币额度与请求流水。
+		if err := s.users.LockForUpdate(ctx, userID); err != nil {
+			return err
+		}
 		row, err := s.store.interaction(ctx, userID, video.ID)
 		if err != nil {
 			return err
@@ -145,16 +147,18 @@ func (s *Service) Coin(ctx context.Context, userID int64, bvid string, count int
 		if err != nil {
 			return err
 		}
-		if row.ID == 0 {
-			row.ID = s.ids.Next()
-		}
 		row.CoinCount += count
 		result.CoinCount, result.AddedCoins = row.CoinCount, count
-		if err := s.store.saveInteraction(ctx, row, userID, video.ID); err != nil {
+		if err := s.store.saveCoinCount(ctx, s.ids.Next(), userID, video.ID, row.CoinCount); err != nil {
 			return err
 		}
+		debited = true
 		return s.delta(ctx, video.ID, 0, count, 0, 0)
 	})
+	// 旧请求的回执包含原投币量，只有本次扣款才记录行为。
+	if err == nil && debited {
+		s.behavior.Report(ctx, userID, video.ID, mq.BehaviorCoin)
+	}
 	return result, err
 }
 
@@ -175,13 +179,22 @@ func (s *Service) Triple(ctx context.Context, userID int64, bvid, request string
 		return tripleResponse{}, err
 	}
 	result := tripleResponse{Liked: true, Favorited: true}
-	err = s.userTx(ctx, userID, func(ctx context.Context) error {
+	err = s.writeInteraction(ctx, func(ctx context.Context) error {
+		if video.AuthorID != userID {
+			// 三连有资格扣款时，沿用投币的账户与互动记录写入顺序。
+			if err := s.users.LockForUpdate(ctx, userID); err != nil {
+				return err
+			}
+		}
+		changed, err := s.store.setLike(ctx, s.ids.Next(), userID, video.ID, true)
+		if err != nil {
+			return err
+		}
 		row, err := s.store.interaction(ctx, userID, video.ID)
 		if err != nil {
 			return err
 		}
-		if !row.Liked {
-			row.Liked = true
+		if changed {
 			result.LikeDelta = 1
 		}
 		// 已收藏的视频保留其收藏夹，首次收藏才使用默认夹。
@@ -194,15 +207,38 @@ func (s *Service) Triple(ctx context.Context, userID int64, bvid, request string
 		if err := s.coinForTriple(ctx, userID, video, request, &row, &result); err != nil {
 			return err
 		}
-		if row.ID == 0 {
-			row.ID = s.ids.Next()
+		if result.AddedCoins > 0 {
+			if err := s.store.saveCoinCount(ctx, s.ids.Next(), userID, video.ID, result.CoinCount); err != nil {
+				return err
+			}
 		}
-		if err := s.store.saveInteraction(ctx, row, userID, video.ID); err != nil {
-			return err
+		if result.LikeDelta > 0 {
+			// 三连补赞与单独点赞共用通知规则。
+			if err := s.enqueueVideoLike(ctx, userID, video); err != nil {
+				return err
+			}
 		}
 		return s.delta(ctx, video.ID, result.LikeDelta, result.AddedCoins, result.FavoriteDelta, 0)
 	})
+	if err == nil {
+		if result.LikeDelta > 0 {
+			s.behavior.Report(ctx, userID, video.ID, mq.BehaviorLike)
+		}
+		if result.FavoriteDelta > 0 {
+			s.behavior.Report(ctx, userID, video.ID, mq.BehaviorFavorite)
+		}
+		if result.AddedCoins > 0 {
+			s.behavior.Report(ctx, userID, video.ID, mq.BehaviorCoin)
+		}
+	}
 	return result, err
+}
+
+func (s *Service) enqueueVideoLike(ctx context.Context, sender int64, target video.PublishedVideo) error {
+	return mq.EnqueueNotification(ctx, tx.Executor(ctx, s.store.db), mq.NotificationEvent{
+		ID: s.ids.Next(), ReceiverID: target.AuthorID, SenderID: sender,
+		NotifyType: 2, TargetType: 1, TargetID: &target.ID, Content: "赞了你的视频", CreatedAt: time.Now().UTC(),
+	})
 }
 
 func (s *Service) coinForTriple(ctx context.Context, userID int64, published video.PublishedVideo, request string, row *interactionRow, result *tripleResponse) error {

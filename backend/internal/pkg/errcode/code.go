@@ -38,6 +38,13 @@ const (
 	AlreadyCheckedIn       Code = 40006
 )
 
+const CommentNotFound Code = 30001
+
+const (
+	CannotFollowSelf Code = 50001
+	DynamicNotFound Code = 50002
+)
+
 func (c Code) Error() string {
 	return c.Message()
 }
@@ -84,6 +91,12 @@ func (c Code) Message() string {
 		return "不支持的视频文件格式"
 	case VideoNotFound:
 		return "视频不存在"
+	case CommentNotFound:
+		return "评论不存在"
+	case CannotFollowSelf:
+		return "不能关注自己"
+	case DynamicNotFound:
+		return "动态不存在"
 	case CategoryNotFound:
 		return "分区不存在或未启用"
 	case VideoPartNotFound:

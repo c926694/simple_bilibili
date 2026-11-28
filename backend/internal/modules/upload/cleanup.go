@@ -113,7 +113,7 @@ func (s *Service) cleanupUnreferencedCompletedTasks(ctx context.Context, cutoff 
 			if active[key] {
 				continue
 			}
-			s.cleanCompletedObject(ctx, key, cutoff, checkRefs)
+			s.cleanCompletedObject(ctx, key, cutoff)
 		}
 		afterID = rows[len(rows)-1].ID
 		if len(rows) < s.cleanup.BatchSize {
@@ -122,21 +122,9 @@ func (s *Service) cleanupUnreferencedCompletedTasks(ctx context.Context, cutoff 
 	}
 }
 
-func (s *Service) cleanCompletedObject(ctx context.Context, key string, cutoff time.Time, checkRefs RawKeyRefChecker) {
-	var expiredRows int64
-	err := s.store.inTransaction(ctx, func(txCtx context.Context) error {
-		// 事务内复核无活跃任务且未被 video_part 引用，再将任务标记为过期。
-		hasRecent, err := s.store.hasRecentCompletedByKeyForUpdate(txCtx, key, cutoff)
-		if err != nil || hasRecent {
-			return err
-		}
-		referenced, err := checkRefs(txCtx, []string{key})
-		if err != nil || referenced[key] {
-			return err
-		}
-		expiredRows, err = s.store.expireCompletedByKey(txCtx, key)
-		return err
-	})
+func (s *Service) cleanCompletedObject(ctx context.Context, key string, cutoff time.Time) {
+	// 仅过期任务仍为完成状态时才清理对象。
+	expiredRows, err := s.store.expireCompletedByKey(ctx, key, cutoff)
 	if err != nil {
 		s.logger.WarnContext(ctx, "清理过期视频任务状态失败", "object_key", key, "error", err)
 		return

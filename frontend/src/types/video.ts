@@ -32,9 +32,11 @@ export interface VideoPart {
   title: string
   duration_sec: number
   transcode_status: number
+  hls_master_url?: string | null
   hls_1080p_url?: string | null
   hls_720p_url?: string | null
   hls_480p_url?: string | null
+  hls_360p_url?: string | null
 }
 
 export interface VideoCategoryRef {
@@ -48,6 +50,7 @@ export interface VideoSummary {
   title: string
   description: string
   cover_url: string
+  cover_thumb_url?: string
   duration_sec: number
   status: number
   published_at?: string | null
@@ -63,15 +66,16 @@ export interface VideoDetail extends VideoSummary {
   parts: VideoPart[]
 }
 
-export interface PagedList<T> {
+export interface CursorList<T> {
   items: T[]
   total: number
-  page: number
   page_size: number
+  next_cursor: string
+  has_more: boolean
 }
 
 export interface VideoSearchResponse {
-  videos: PagedList<VideoSummary>
+  videos: CursorList<VideoSummary>
   users: {
     items: PublicUserProfile[]
     total: number

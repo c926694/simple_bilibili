@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -42,6 +44,10 @@ func (s *Service) Create(ctx context.Context, authorID int64, input draftInput) 
 		if err := s.store.insertStat(ctx, row.ID); err != nil {
 			return err
 		}
+		// 复用转码结果直接发布时，同一事务记录动态和通知事件。
+		if err := s.recordSocialState(ctx, row, video{}); err != nil {
+			return err
+		}
 		// 标签和稿件同时提交，关系通过标签 ID 保存。
 		if input.Tags != nil {
 			return s.replaceTags(ctx, row.ID, *input.Tags)
@@ -72,6 +78,7 @@ func (s *Service) Edit(ctx context.Context, authorID int64, code string, input d
 		if row.Status == statusWithdrawn {
 			return errcode.InvalidVideoState
 		}
+		previous := row
 		oldCover = row.CoverURL
 		// 更新提交的字段并核验新的分区、封面。
 		promotedCoverKey, err = s.applyMetadata(ctx, &row, input)
@@ -87,6 +94,10 @@ func (s *Service) Edit(ctx context.Context, authorID int64, code string, input d
 			summarize(&row, parts, time.Now().UTC())
 		}
 		if err := s.store.updateVideo(ctx, row); err != nil {
+			return err
+		}
+		// 编辑分 P 同样可能让稿件首次发布。
+		if err := s.recordSocialState(ctx, row, previous); err != nil {
 			return err
 		}
 		if input.Tags != nil {
@@ -170,6 +181,13 @@ func (s *Service) Retry(ctx context.Context, authorID int64, code string, partID
 }
 
 func (s *Service) finishWrite(ctx context.Context, row video, parts []part) (videoDetail, error) {
+	if row.CoverURL != "" && row.CoverThumbURL == "" && s.ffmpeg != nil {
+		if thumbURL, err := s.ensureCoverThumbnail(ctx, row); err != nil {
+			s.logger.WarnContext(ctx, "生成封面缩略图失败", "video_id", row.ID, "error", err)
+		} else if thumbURL != "" {
+			row.CoverThumbURL = thumbURL
+		}
+	}
 	if err := s.invalidate(ctx, row.BVID); err != nil {
 		return videoDetail{}, err
 	}
@@ -183,6 +201,44 @@ func (s *Service) finishWrite(ctx context.Context, row video, parts []part) (vid
 		}
 	}
 	return s.buildDetail(ctx, row)
+}
+
+func (s *Service) ensureCoverThumbnail(ctx context.Context, row video) (string, error) {
+	coverKey, ok := media.PublicImageKey("covers", row.CoverURL)
+	if !ok {
+		return "", nil
+	}
+	dir, err := os.MkdirTemp(s.workDir, "cover-thumb-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	srcPath := filepath.Join(dir, "source")
+	if err := s.objects.DownloadFile(ctx, coverKey, srcPath); err != nil {
+		return "", err
+	}
+	thumbPath, ext, contentType, err := s.ffmpeg.GenerateThumbnail(ctx, srcPath, dir)
+	if err != nil {
+		return "", err
+	}
+	file, err := os.Open(thumbPath)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	thumbKey := fmt.Sprintf("covers/%d/%d_%d_thumb.%s", row.AuthorID, row.ID, s.ids.Next(), ext)
+	if err := s.objects.PutObject(ctx, thumbKey, file, info.Size(), contentType); err != nil {
+		return "", err
+	}
+	thumbURL := "/storage/" + thumbKey
+	if err := s.store.setCoverThumb(ctx, row.ID, row.CoverURL, thumbURL); err != nil {
+		return "", err
+	}
+	return thumbURL, nil
 }
 
 func (s *Service) ownedVideo(ctx context.Context, authorID int64, code string) (video, error) {
@@ -243,6 +299,7 @@ func (s *Service) applyMetadata(ctx context.Context, row *video, input draftInpu
 			}
 		}
 		row.CoverURL = nextCover
+		row.CoverThumbURL = ""
 	}
 	return promotedKey, nil
 }
@@ -280,7 +337,8 @@ func (s *Service) prepareParts(ctx context.Context, row video, inputs []partInpu
 			p.RawKey = uploads[item.UploadTaskID].ObjectKey
 			reused, err := s.store.reusablePart(ctx, p.RawKey)
 			if err == nil {
-				p.Status, p.Duration, p.HLS1080, p.HLS720, p.HLS480 = partSucceeded, reused.Duration, reused.HLS1080, reused.HLS720, reused.HLS480
+				p.Status, p.Duration = partSucceeded, reused.Duration
+				p.HLSMaster, p.HLS1080, p.HLS720, p.HLS480, p.HLS360 = reused.HLSMaster, reused.HLS1080, reused.HLS720, reused.HLS480, reused.HLS360
 			} else if errors.Is(err, sql.ErrNoRows) {
 				p.JobID, p.DispatchAt = s.ids.Next(), &now
 			} else {

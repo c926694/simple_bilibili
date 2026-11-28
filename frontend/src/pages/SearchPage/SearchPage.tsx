@@ -5,7 +5,7 @@ import { videoApi } from '../../api/video'
 import { BiliHeader } from '../../components/BiliHeader/BiliHeader'
 import { UserAvatar } from '../../components/UserAvatar/UserAvatar'
 import { VideoCard } from '../../components/VideoCard/VideoCard'
-import type { Category, VideoSearchResponse, VideoSortOption } from '../../types/video'
+import type { Category, VideoSearchResponse, VideoSortOption, VideoSummary } from '../../types/video'
 import './SearchPage.css'
 
 const SORT_TABS: { value: VideoSortOption; label: string }[] = [
@@ -17,18 +17,31 @@ const SORT_TABS: { value: VideoSortOption; label: string }[] = [
 
 const PAGE_SIZE = 20
 
+function appendUniqueVideos(prev: VideoSummary[], incoming: VideoSummary[]): VideoSummary[] {
+  const seen = new Set(prev.map((item) => item.bv_id))
+  const merged = [...prev]
+  for (const item of incoming) {
+    if (!seen.has(item.bv_id)) {
+      seen.add(item.bv_id)
+      merged.push(item)
+    }
+  }
+  return merged
+}
+
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const keyword = (searchParams.get('q') || '').trim()
   const sort = (searchParams.get('sort') as VideoSortOption) || 'hot'
   const categoryId = searchParams.get('category') ? Number(searchParams.get('category')) : undefined
-  const page = Math.max(1, Number(searchParams.get('page') || '1'))
 
   const [inputValue, setInputValue] = useState(keyword)
   const [categories, setCategories] = useState<Category[]>([])
   const [result, setResult] = useState<VideoSearchResponse | null>(null)
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [loadMoreError, setLoadMoreError] = useState('')
 
   useEffect(() => {
     setInputValue(keyword)
@@ -45,17 +58,18 @@ export function SearchPage() {
     if (!keyword) {
       setResult(null)
       setErrorMsg('')
+      setLoadMoreError('')
       return
     }
     let cancelled = false
     setLoading(true)
     setErrorMsg('')
+    setLoadMoreError('')
     videoApi
       .searchVideos({
         keyword,
         category_id: categoryId,
         sort,
-        page,
         page_size: PAGE_SIZE,
       })
       .then((data) => {
@@ -77,10 +91,45 @@ export function SearchPage() {
     return () => {
       cancelled = true
     }
-  }, [keyword, categoryId, sort, page])
+  }, [keyword, categoryId, sort])
+
+  const handleLoadMore = async () => {
+    const nextCursor = result?.videos.next_cursor || ''
+    if (!keyword || !result || loadingMore || !result.videos.has_more || !nextCursor) {
+      return
+    }
+    setLoadingMore(true)
+    setLoadMoreError('')
+    try {
+      const data = await videoApi.searchVideos({
+        keyword,
+        category_id: categoryId,
+        sort,
+        cursor: nextCursor,
+        page_size: PAGE_SIZE,
+      })
+      setResult((prev) => {
+        if (!prev) {
+          return data
+        }
+        return {
+          ...prev,
+          videos: {
+            ...data.videos,
+            items: appendUniqueVideos(prev.videos.items, data.videos.items),
+          },
+        }
+      })
+    } catch (err) {
+      setLoadMoreError(err instanceof ApiError ? err.message : '加载更多视频失败，请重试')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   const updateParams = (patch: Record<string, string | undefined>) => {
     const next = new URLSearchParams(searchParams)
+    next.delete('page')
     for (const [k, v] of Object.entries(patch)) {
       if (!v) {
         next.delete(k)
@@ -97,10 +146,8 @@ export function SearchPage() {
     if (!trimmed) {
       return
     }
-    updateParams({ q: trimmed, page: '1' })
+    updateParams({ q: trimmed })
   }
-
-  const totalPages = result ? Math.max(1, Math.ceil(result.videos.total / PAGE_SIZE)) : 1
 
   return (
     <div className="search-page">
@@ -128,7 +175,7 @@ export function SearchPage() {
                 key={tab.value}
                 type="button"
                 className={`search-pill ${sort === tab.value ? 'search-pill--active' : ''}`}
-                onClick={() => updateParams({ sort: tab.value, page: '1' })}
+                onClick={() => updateParams({ sort: tab.value })}
               >
                 {tab.label}
               </button>
@@ -139,7 +186,7 @@ export function SearchPage() {
             <button
               type="button"
               className={`search-pill ${!categoryId ? 'search-pill--active' : ''}`}
-              onClick={() => updateParams({ category: undefined, page: '1' })}
+              onClick={() => updateParams({ category: undefined })}
             >
               全部分区
             </button>
@@ -148,7 +195,7 @@ export function SearchPage() {
                 key={cat.id}
                 type="button"
                 className={`search-pill ${categoryId === cat.id ? 'search-pill--active' : ''}`}
-                onClick={() => updateParams({ category: String(cat.id), page: '1' })}
+                onClick={() => updateParams({ category: String(cat.id) })}
               >
                 {cat.name}
               </button>
@@ -207,27 +254,21 @@ export function SearchPage() {
                     ))}
                   </div>
 
-                  {totalPages > 1 && (
-                    <div className="search-pagination">
+                  <div className="search-load-more">
+                    {loadMoreError && <span className="search-load-more__error">{loadMoreError}</span>}
+                    {result.videos.has_more && result.videos.next_cursor ? (
                       <button
                         type="button"
-                        disabled={page <= 1}
-                        onClick={() => updateParams({ page: String(page - 1) })}
+                        className="search-load-more__btn"
+                        disabled={loadingMore}
+                        onClick={() => void handleLoadMore()}
                       >
-                        上一页
+                        {loadingMore ? '正在加载更多...' : '加载更多'}
                       </button>
-                      <span>
-                        第 {page} / {totalPages} 页
-                      </span>
-                      <button
-                        type="button"
-                        disabled={page >= totalPages}
-                        onClick={() => updateParams({ page: String(page + 1) })}
-                      >
-                        下一页
-                      </button>
-                    </div>
-                  )}
+                    ) : (
+                      <span className="search-load-more__end">已经到底啦</span>
+                    )}
+                  </div>
                 </>
               )}
             </section>

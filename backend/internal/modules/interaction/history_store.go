@@ -12,7 +12,6 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"simple_bilibili/backend/internal/mq"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 type hotHistory struct {
@@ -136,11 +135,13 @@ func (s *Store) removeHistory(ctx context.Context, userID, videoID int64, cutoff
 		args = append(args, videoID)
 		field = strconv.FormatInt(videoID, 10)
 	}
-	if _, err := tx.Executor(ctx, s.db).ExecContext(ctx, query, args...); err != nil {
+	// 先记录删除截止时间，让批量消费者过滤已删除的进度。
+	hot, deletes := historyKeys(userID)
+	if err := deleteProgress.Run(ctx, s.redis, []string{hot, deletes}, field, cutoff.UnixMicro()).Err(); err != nil {
 		return err
 	}
-	hot, deletes := historyKeys(userID)
-	return deleteProgress.Run(ctx, s.redis, []string{hot, deletes}, field, cutoff.UnixMicro()).Err()
+	_, err := s.db.ExecContext(ctx, query, args...)
+	return err
 }
 
 func (s *Store) upsertHistory(ctx context.Context, rows []mq.WatchHistoryEvent) error {
@@ -164,6 +165,6 @@ func (s *Store) upsertHistory(ctx context.Context, rows []mq.WatchHistoryEvent) 
 		query.WriteString(field + " = IF(" + newer + ", incoming." + field + ", watch_history." + field + "), ")
 	}
 	query.WriteString("watched_at = GREATEST(watch_history.watched_at, incoming.watched_at)")
-	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, query.String(), args...)
+	_, err := s.db.ExecContext(ctx, query.String(), args...)
 	return err
 }

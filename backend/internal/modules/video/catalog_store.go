@@ -3,6 +3,7 @@ package video
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 
@@ -10,9 +11,9 @@ import (
 	"simple_bilibili/backend/internal/pkg/tx"
 )
 
-const videoColumns = "id, bv_id, author_id, category_id, title, COALESCE(description, '') AS description, cover_url, duration_sec, status, published_at, created_at"
+const videoColumns = "id, bv_id, author_id, category_id, title, COALESCE(description, '') AS description, cover_url, cover_thumb_url, duration_sec, status, published_at, created_at"
 const statColumns = "video_id, play_count, danmaku_count, like_count, coin_count, favorite_count, share_count, comment_count, hot_score"
-const partColumns = "id, video_id, part_index, title, duration_sec, raw_object_key, hls_1080p_url, hls_720p_url, hls_480p_url, transcode_status, transcode_job_id, transcode_attempt, transcode_dispatch_at, transcode_lease_until"
+const partColumns = "id, video_id, part_index, title, duration_sec, raw_object_key, hls_master_url, hls_1080p_url, hls_720p_url, hls_480p_url, hls_360p_url, transcode_status, transcode_job_id, transcode_attempt, transcode_dispatch_at, transcode_lease_until"
 
 func (s *Store) inTransaction(ctx context.Context, run func(context.Context) error) error {
 	return tx.WithTx(ctx, s.db, run)
@@ -79,18 +80,41 @@ func filterSQL(f listFilter) (string, []any) {
 	return where, args
 }
 
+func (s *Store) countVideos(ctx context.Context, where string, args []any) (int64, error) {
+	var total int64
+	if err := sqlx.GetContext(ctx, tx.Executor(ctx, s.db), &total, "SELECT COUNT(*)"+where, args...); err != nil {
+		return 0, fmt.Errorf("统计视频列表: %w", err)
+	}
+	return total, nil
+}
+
 func (s *Store) latest(ctx context.Context, f listFilter) ([]video, int64, error) {
 	where, args := filterSQL(f)
-	var total int64
-	if err := s.db.GetContext(ctx, &total, "SELECT COUNT(*)"+where, args...); err != nil {
-		return nil, 0, fmt.Errorf("统计视频列表: %w", err)
+	total, err := s.countVideos(ctx, where, args)
+	if err != nil {
+		return nil, 0, err
 	}
-	order := "published_at DESC, id DESC"
+	column := "published_at"
 	if f.Mine {
-		order = "created_at DESC, id DESC"
+		column = "created_at"
+	}
+	if cursor := f.Cursor; cursor != nil {
+		if !f.Mine && *cursor.TimeNS == unpublishedTimeNS {
+			where += " AND published_at IS NULL AND id < ?"
+			args = append(args, cursor.ID)
+		} else {
+			at := time.Unix(0, *cursor.TimeNS).UTC()
+			where += " AND (" + column + " < ? OR (" + column + " = ? AND id < ?)"
+			if !f.Mine {
+				where += " OR published_at IS NULL"
+			}
+			where += ")"
+			args = append(args, at, at, cursor.ID)
+		}
 	}
 	rows := []video{}
-	if err := s.db.SelectContext(ctx, &rows, "SELECT "+videoColumns+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, f.Size, f.offset())...); err != nil {
+	query := "SELECT " + videoColumns + where + " ORDER BY " + column + " DESC, id DESC LIMIT ?"
+	if err := sqlx.SelectContext(ctx, tx.Executor(ctx, s.db), &rows, query, append(args, f.Size+1)...); err != nil {
 		return nil, 0, fmt.Errorf("读取视频列表: %w", err)
 	}
 	return rows, total, nil
@@ -99,7 +123,7 @@ func (s *Store) latest(ctx context.Context, f listFilter) ([]video, int64, error
 func (s *Store) matchingIDs(ctx context.Context, f listFilter) ([]int64, error) {
 	where, args := filterSQL(f)
 	var ids []int64
-	err := s.db.SelectContext(ctx, &ids, "SELECT id"+where, args...)
+	err := sqlx.SelectContext(ctx, tx.Executor(ctx, s.db), &ids, "SELECT id"+where, args...)
 	return ids, err
 }
 

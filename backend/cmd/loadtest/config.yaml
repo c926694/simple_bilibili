@@ -1,0 +1,34 @@
+app:
+  node_id: 31
+  mode: release
+  http_addr: "127.0.0.1:41860"
+  trusted_proxies: ["127.0.0.1/32"]
+  shutdown_timeout: 10s
+mysql:
+  addr: "127.0.0.1:41861"
+  user: loadtest
+  password: local_loadtest_password
+  database: simple_bilibili_load_test
+  connect_timeout: 5s
+redis:
+  addr: "127.0.0.1:41862"
+  db: 11
+minio:
+  endpoint: "127.0.0.1:41863"
+  access_key: loadtest_minio
+  secret_key: local_loadtest_minio_password
+  bucket: bilibili-loadtest-suite
+rocketmq:
+  name_servers: ["127.0.0.1:41864"]
+jwt:
+  issuer: bilibili-loadtest
+  secret: loadtest_only_jwt_key_for_isolated_local_services
+  access_ttl: 30m
+  refresh_ttl: 24h
+ffmpeg:
+  binary: ffmpeg
+  probe_binary: ffprobe
+  work_dir: ../.work/loadtest-transcode
+  task_timeout: 5m
+social:
+  fanout_threshold: 5000

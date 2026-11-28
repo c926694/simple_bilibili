@@ -2,7 +2,6 @@ package video
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,7 +13,7 @@ import (
 )
 
 func (s *Service) invalidate(ctx context.Context, code string) error {
-	if err := s.store.invalidateDetail(ctx, code, rand.Text()); err != nil {
+	if err := s.store.redis.Del(ctx, detailCacheKey(code)).Err(); err != nil {
 		return fmt.Errorf("失效稿件详情缓存: %w", err)
 	}
 	return nil
@@ -151,8 +150,13 @@ func (s *Service) completeJob(ctx context.Context, row video, p part, workErr er
 		if err != nil {
 			return err
 		}
+		previous := current
 		summarize(&current, parts, time.Now().UTC())
-		return s.store.updateVideoState(ctx, current)
+		if err := s.store.updateVideoState(ctx, current); err != nil {
+			return err
+		}
+		// 记录本次状态变化引起的投稿动态和系统通知。
+		return s.recordSocialState(ctx, current, previous)
 	})
 	if err != nil || !changed {
 		return err

@@ -120,29 +120,10 @@ func (s *Store) activeCompletedKeys(ctx context.Context, keys []string, cutoff t
 	return active, nil
 }
 
-func (s *Store) hasRecentCompletedByKeyForUpdate(ctx context.Context, key string, cutoff time.Time) (bool, error) {
-	// 锁定该对象键下所有已完成任务，与投稿时的 FOR SHARE 互斥。
-	const query = `SELECT updated_at FROM upload_task
-		WHERE object_key = ? AND status = ? FOR UPDATE`
-	var times []time.Time
-	if err := sqlx.SelectContext(ctx, tx.Executor(ctx, s.db), &times, query, key, statusCompleted); err != nil {
-		return true, fmt.Errorf("锁定并检查已完成对象任务: %w", err)
-	}
-	if len(times) == 0 {
-		return true, nil
-	}
-	for _, updatedAt := range times {
-		if !updatedAt.Before(cutoff) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (s *Store) expireCompletedByKey(ctx context.Context, key string) (int64, error) {
-	res, err := tx.Executor(ctx, s.db).ExecContext(ctx,
-		"UPDATE upload_task SET status = ? WHERE object_key = ? AND status = ?",
-		statusCanceled, key, statusCompleted)
+func (s *Store) expireCompletedByKey(ctx context.Context, key string, cutoff time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		"UPDATE upload_task SET status = ? WHERE object_key = ? AND status = ? AND updated_at <= ?",
+		statusCanceled, key, statusCompleted, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("标记过期已完成任务: %w", err)
 	}

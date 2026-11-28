@@ -75,7 +75,7 @@ func (s *Service) EnsureDailyCheckin(ctx context.Context, userID int64) (justChe
 		return false, 0, err
 	}
 
-	err = s.userTx(ctx, userID, func(ctx context.Context) error {
+	err = tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
 		// 唯一日期记录负责去重，签到与奖励在同一事务提交。
 		res, err := tx.Executor(ctx, s.store.db).ExecContext(ctx,
 			"INSERT IGNORE INTO user_checkin (id,user_id,checkin_date,reward_coins) VALUES (?,?,?,1)",

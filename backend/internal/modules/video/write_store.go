@@ -12,16 +12,16 @@ import (
 
 func (s *Store) insertVideo(ctx context.Context, row video) error {
 	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, `INSERT INTO video
-		(id,bv_id,author_id,category_id,title,description,cover_url,duration_sec,status,published_at,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, row.ID, row.BVID, row.AuthorID, row.CategoryID, row.Title, row.Description, row.CoverURL,
+		(id,bv_id,author_id,category_id,title,description,cover_url,cover_thumb_url,duration_sec,status,published_at,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, row.ID, row.BVID, row.AuthorID, row.CategoryID, row.Title, row.Description, row.CoverURL, row.CoverThumbURL,
 		row.DurationSec, row.Status, row.PublishedAt, row.CreatedAt)
 	return err
 }
 
 func (s *Store) updateVideo(ctx context.Context, row video) error {
 	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, `UPDATE video SET category_id = ?, title = ?, description = ?,
-		cover_url = ?, duration_sec = ?, status = ?, published_at = ? WHERE id = ?`, row.CategoryID, row.Title, row.Description,
-		row.CoverURL, row.DurationSec, row.Status, row.PublishedAt, row.ID)
+		cover_url = ?, cover_thumb_url = ?, duration_sec = ?, status = ?, published_at = ? WHERE id = ?`, row.CategoryID, row.Title, row.Description,
+		row.CoverURL, row.CoverThumbURL, row.DurationSec, row.Status, row.PublishedAt, row.ID)
 	return err
 }
 
@@ -38,10 +38,10 @@ func (s *Store) insertStat(ctx context.Context, id int64) error {
 
 func (s *Store) insertPart(ctx context.Context, p part) error {
 	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, `INSERT INTO video_part
-		(id,video_id,part_index,title,duration_sec,raw_object_key,hls_1080p_url,hls_720p_url,hls_480p_url,
+		(id,video_id,part_index,title,duration_sec,raw_object_key,hls_master_url,hls_1080p_url,hls_720p_url,hls_480p_url,hls_360p_url,
 		 transcode_status,transcode_job_id,transcode_attempt,transcode_dispatch_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.ID, p.VideoID, p.Index, p.Title, p.Duration, p.RawKey,
-		p.HLS1080, p.HLS720, p.HLS480, p.Status, p.JobID, p.Attempt, p.DispatchAt)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.ID, p.VideoID, p.Index, p.Title, p.Duration, p.RawKey,
+		p.HLSMaster, p.HLS1080, p.HLS720, p.HLS480, p.HLS360, p.Status, p.JobID, p.Attempt, p.DispatchAt)
 	return err
 }
 
@@ -108,10 +108,22 @@ func (s *Store) abandonDispatch(ctx context.Context, id int64) error {
 	return err
 }
 
-func (s *Store) setAutomaticCover(ctx context.Context, id int64, url string) error {
-	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, "UPDATE video SET cover_url = ? WHERE id = ? AND cover_url = '' AND status <> ?", url, id, statusWithdrawn)
+func (s *Store) setAutomaticCover(ctx context.Context, id int64, url, thumbURL string) error {
+	_, err := tx.Executor(ctx, s.db).ExecContext(ctx,
+		"UPDATE video SET cover_url = ?, cover_thumb_url = ? WHERE id = ? AND cover_url = '' AND status <> ?",
+		url, thumbURL, id, statusWithdrawn)
 	if err != nil {
 		return fmt.Errorf("回写默认封面: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) setCoverThumb(ctx context.Context, id int64, expectedCoverURL, thumbURL string) error {
+	_, err := tx.Executor(ctx, s.db).ExecContext(ctx,
+		"UPDATE video SET cover_thumb_url = ? WHERE id = ? AND cover_url = ? AND status <> ?",
+		thumbURL, id, expectedCoverURL, statusWithdrawn)
+	if err != nil {
+		return fmt.Errorf("回写封面缩略图: %w", err)
 	}
 	return nil
 }
@@ -159,7 +171,8 @@ func summarize(row *video, parts []part, now time.Time) {
 	default:
 		row.Status = statusPublished
 		if row.PublishedAt == nil {
-			row.PublishedAt = &now
+			published := now.Truncate(time.Second)
+			row.PublishedAt = &published
 		}
 	}
 }

@@ -30,9 +30,9 @@ func (s *Store) markDispatched(ctx context.Context, p part) error {
 }
 
 func (s *Store) finishPart(ctx context.Context, p part) error {
-	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, `UPDATE video_part SET duration_sec = ?, hls_1080p_url = ?,
-		hls_720p_url = ?, hls_480p_url = ?, transcode_status = ?, transcode_dispatch_at = NULL, transcode_lease_until = NULL
-		WHERE id = ? AND transcode_job_id = ?`, p.Duration, p.HLS1080, p.HLS720, p.HLS480, p.Status, p.ID, p.JobID)
+	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, `UPDATE video_part SET duration_sec = ?, hls_master_url = ?, hls_1080p_url = ?,
+		hls_720p_url = ?, hls_480p_url = ?, hls_360p_url = ?, transcode_status = ?, transcode_dispatch_at = NULL, transcode_lease_until = NULL
+		WHERE id = ? AND transcode_job_id = ?`, p.Duration, p.HLSMaster, p.HLS1080, p.HLS720, p.HLS480, p.HLS360, p.Status, p.ID, p.JobID)
 	return err
 }
 

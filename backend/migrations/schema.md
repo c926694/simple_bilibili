@@ -142,6 +142,7 @@
 | `title` | `VARCHAR(128)` | 无 | 否 | 视频标题 | — |
 | `description` | `TEXT` | `NULL` | 是 | 视频简介 | — |
 | `cover_url` | `VARCHAR(512)` | `''` | 否 | 视频封面访问地址，尚未设置时为空字符串 | — |
+| `cover_thumb_url` | `VARCHAR(512)` | `''` | 否 | 列表卡片使用的压缩封面缩略图访问地址（WebP），未生成时为空字符串 | — |
 | `duration_sec` | `INT` | `0` | 否 | 视频总时长，单位为秒 | — |
 | `status` | `TINYINT` | `0` | 否 | 稿件状态（0 草稿，1 转码中，2 审核中，3 已发布，4 转码失败，5 已下架） | — |
 | `published_at` | `DATETIME` | `NULL` | 是 | 正式发布时间，首次发布前为空 | — |
@@ -168,9 +169,11 @@
 | `title` | `VARCHAR(128)` | 无 | 否 | 分 P 标题 | — |
 | `duration_sec` | `INT` | `0` | 否 | 当前分 P 的时长，单位为秒 | — |
 | `raw_object_key` | `VARCHAR(512)` | 无 | 否 | 原始视频在 MinIO 中的对象键 | — |
+| `hls_master_url` | `VARCHAR(512)` | `NULL` | 是 | HLS 自适应多码率主播放列表地址，未生成时为空 | — |
 | `hls_1080p_url` | `VARCHAR(512)` | `NULL` | 是 | 1080P 的 HLS 播放列表地址，未生成时为空 | — |
 | `hls_720p_url` | `VARCHAR(512)` | `NULL` | 是 | 720P 的 HLS 播放列表地址，未生成时为空 | — |
 | `hls_480p_url` | `VARCHAR(512)` | `NULL` | 是 | 480P 的 HLS 播放列表地址，未生成时为空 | — |
+| `hls_360p_url` | `VARCHAR(512)` | `NULL` | 是 | 360P 低码率 HLS 播放列表地址，未生成时为空 | — |
 | `transcode_status` | `TINYINT` | `0` | 否 | 转码状态（0 待转码，1 转码中，2 已成功，3 已失败） | — |
 | `created_at` | `DATETIME` | `CURRENT_TIMESTAMP` | 否 | 创建时间 | — |
 | `transcode_job_id` | `BIGINT` | `0` | 否 | 当前转码消息标识，用于识别重复或过期消息 | — |
@@ -327,6 +330,7 @@
 | `PRIMARY` | 主键 | `id` | 唯一标识记录。 |
 | `idx_comment_video_roots` | 索引 | `video_id`、`root_id`、`status`、`is_pinned DESC`、`created_at DESC`、`id DESC` | 查询视频的根评论，置顶优先并按发表时间分页。 |
 | `idx_comment_root_replies` | 索引 | `root_id`、`status`、`created_at`、`id` | 按发表顺序分页查询某条根评论的回复。 |
+| `idx_comment_video_hot` | 普通索引 | `video_id`、`root_id`、`status`、`is_pinned DESC`、`like_count DESC`、`reply_count DESC`、`created_at DESC`、`id DESC` | 按置顶与热度读取根评论。 |
 
 - 热评排序由服务层按点赞数、回复数和发布时间计算，热门结果缓存在 Redis。
 
@@ -352,6 +356,21 @@
 - 取消表态时删除相应记录。
 
 ## interaction 模块
+
+### `comment_stat_outbox` 评论统计增量待投递记录表
+
+与评论创建或逻辑删除同一事务写入，记录实际有效评论增量。消息确认后删除待发记录。
+
+| 字段 | 类型 | 默认值 | 可为空 | 业务说明 | 逻辑外键 |
+| --- | --- | --- | --- | --- | --- |
+| `id` | `BIGINT` | 无 | 否 | 评论统计增量事件 ID | — |
+| `video_id` | `BIGINT` | 无 | 否 | 关联的视频 ID | `video.id` |
+| `comment_delta` | `BIGINT` | 无 | 否 | 本次有效评论数量变化 | — |
+| `created_at` | `DATETIME` | `CURRENT_TIMESTAMP` | 否 | 待投递记录创建时间 | — |
+
+| 索引名称 | 类型 | 字段及顺序 | 用途 |
+| --- | --- | --- | --- |
+| `PRIMARY` | 主键 | `id` | 确定投递顺序并定位待发记录。 |
 
 ### `video_interaction` 视频点赞与投币汇总表
 
@@ -530,6 +549,7 @@
 | --- | --- | --- | --- |
 | `PRIMARY` | 主键 | `receiver_id`、`dynamic_id` | 唯一标识记录。 |
 | `idx_dynamic_inbox_receiver_time` | 索引 | `receiver_id`、`published_at DESC`、`dynamic_id DESC` | 按原动态发布时间和动态 ID 分页，与读扩散结果归并。 |
+| `idx_dynamic_inbox_post` | 索引 | `dynamic_id` | 删除动态时清除各收件箱中的对应记录。 |
 
 - 联合主键保证同一动态只进入同一用户的收件箱一次。
 
@@ -553,9 +573,29 @@
 | --- | --- | --- | --- |
 | `PRIMARY` | 主键 | `id` | 唯一标识记录。 |
 | `idx_notification_receiver_type_time` | 索引 | `receiver_id`、`notify_type`、`created_at DESC`、`id DESC` | 按通知分类分页读取用户消息。 |
+| `idx_notification_receiver_time` | 索引 | `receiver_id`、`created_at DESC`、`id DESC` | 分页读取用户全部消息。 |
 | `idx_notification_receiver_unread` | 索引 | `receiver_id`、`is_read`、`notify_type` | 按分类统计未读通知，支持批量标记已读。 |
 
 - 异步写入重试沿用同一条通知的 `id`。
+
+### `social_outbox` 社交事件待投递记录表
+
+保存与业务数据一并提交的动态分发、站内通知和配图清理记录。发送或清理成功后移除记录。
+
+| 字段 | 类型 | 默认值 | 可为空 | 业务说明 | 逻辑外键 |
+| --- | --- | --- | --- | --- | --- |
+| `id` | `BIGINT` | 无 | 否 | 社交待投递事件 ID，主键 | — |
+| `topic` | `VARCHAR(128)` | 无 | 否 | 事件主题或配图清理指令 | — |
+| `payload` | `JSON` | 无 | 否 | 事件或配图清理所需数据 | — |
+| `created_at` | `DATETIME` | `CURRENT_TIMESTAMP` | 否 | 事件记录创建时间 | — |
+
+### `social_video_publication` 投稿动态生成记录表
+
+记录已经生成过投稿动态的视频。作者删除动态后保留记录，使重复收到的事件不会重新生成动态。
+
+| 字段 | 类型 | 默认值 | 可为空 | 业务说明 | 逻辑外键 |
+| --- | --- | --- | --- | --- | --- |
+| `video_id` | `BIGINT` | 无 | 否 | 已生成投稿动态的视频 ID，主键 | `video.id` |
 
 ## recommend 模块
 

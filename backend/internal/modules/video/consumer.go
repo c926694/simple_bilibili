@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -48,6 +50,8 @@ func (s *Service) StartConsumer(ctx context.Context, messaging config.RocketMQ, 
 		service: s, ffmpeg: ffmpeg.New(cfg), config: cfg, client: client,
 		ctx: ctx, cancel: cancel, slots: make(chan struct{}, ffmpeg.DefaultMaxConcurrent),
 	}
+	s.ffmpeg = consumer.ffmpeg
+	s.workDir = cfg.WorkDir
 	s.logger.Info("视频转码消费者初始化完成", "max_concurrent", ffmpeg.DefaultMaxConcurrent, "threads", ffmpeg.DefaultThreads)
 	if err := client.Subscribe(mq.VideoTranscodeTopic, "*", consumer.handle); err != nil {
 		cancel()
@@ -167,10 +171,14 @@ func (c *Consumer) transcode(root, baseCtx context.Context, row video, p part) (
 			return p, err
 		}
 	}
-	// 作者没有指定封面时，使用视频画面并按条件回写。
+	// 作者没有指定封面时，使用视频画面并按条件回写；有封面但缺少缩略图时一并补齐。
 	if row.CoverURL == "" {
 		if err := c.automaticCover(workCtx, dir, input, row, meta.DurationSec); err != nil {
 			return p, err
+		}
+	} else if row.CoverThumbURL == "" {
+		if _, err := c.service.ensureCoverThumbnail(workCtx, row); err != nil {
+			c.service.logger.WarnContext(workCtx, "转码期间补齐封面缩略图失败", "video_id", row.ID, "error", err)
 		}
 	}
 	qualities := ffmpeg.PlannedQualities(meta)
@@ -178,27 +186,54 @@ func (c *Consumer) transcode(root, baseCtx context.Context, row video, p part) (
 		p.Duration = meta.DurationSec
 		return p, nil
 	}
-	// 原画清晰度优先流拷贝切片，随后合并生成其余低清晰度，全部完成后统一入库发布。
+	// 原画清晰度优先流拷贝切片，随后合并生成其余低清晰度，并输出多码率 master.m3u8。
 	if err := c.ffmpeg.TranscodeQuality(workCtx, input, dir, meta, qualities[0], ffmpeg.DefaultThreads); err != nil {
 		return p, err
 	}
-	primaryURL, err := c.uploadQuality(workCtx, dir, p, qualities[0].Name)
+	variants := make([]ffmpeg.MasterVariant, 0, len(qualities))
+	primaryURL, primaryBytes, err := c.uploadQuality(workCtx, dir, p, qualities[0].Name)
 	if err != nil {
 		return p, err
 	}
 	assignQualityURL(&p, qualities[0].Name, primaryURL)
+	variants = append(variants, makeMasterVariant(meta, qualities[0], primaryBytes))
 	if err := c.ffmpeg.TranscodeLowerQualities(workCtx, input, dir, meta, qualities[1:], ffmpeg.DefaultThreads); err != nil {
 		return p, err
 	}
 	for _, quality := range qualities[1:] {
-		url, err := c.uploadQuality(workCtx, dir, p, quality.Name)
+		url, totalBytes, err := c.uploadQuality(workCtx, dir, p, quality.Name)
 		if err != nil {
 			return p, err
 		}
 		assignQualityURL(&p, quality.Name, url)
+		variants = append(variants, makeMasterVariant(meta, quality, totalBytes))
 	}
+	masterURL, err := c.uploadMasterPlaylist(workCtx, p, variants)
+	if err != nil {
+		return p, err
+	}
+	p.HLSMaster = &masterURL
 	p.Duration = meta.DurationSec
 	return p, nil
+}
+
+func makeMasterVariant(meta ffmpeg.Meta, quality ffmpeg.Quality, totalBytes int64) ffmpeg.MasterVariant {
+	width, height := ffmpeg.ScaledDimensions(meta, quality.Height)
+	measured := int64(0)
+	if meta.DurationSec > 0 && totalBytes > 0 {
+		measured = totalBytes * 8 / int64(meta.DurationSec)
+	}
+	bandwidth := measured
+	if bandwidth <= 0 {
+		bandwidth = quality.TargetRate
+	}
+	return ffmpeg.MasterVariant{
+		Name:      quality.Name,
+		Width:     width,
+		Height:    height,
+		Bandwidth: bandwidth,
+		URI:       quality.Name + "/index.m3u8",
+	}
 }
 
 func assignQualityURL(p *part, quality, url string) {
@@ -209,7 +244,18 @@ func assignQualityURL(p *part, quality, url string) {
 		p.HLS720 = &url
 	case "480p":
 		p.HLS480 = &url
+	case "360p":
+		p.HLS360 = &url
 	}
+}
+
+func (c *Consumer) uploadMasterPlaylist(ctx context.Context, p part, variants []ffmpeg.MasterVariant) (string, error) {
+	content := ffmpeg.BuildMasterPlaylist(variants)
+	key := fmt.Sprintf("hls/%d/%d/master.m3u8", p.VideoID, p.ID)
+	if err := c.service.objects.PutObject(ctx, key, strings.NewReader(content), int64(len(content)), "application/vnd.apple.mpegurl"); err != nil {
+		return "", err
+	}
+	return "/storage/" + key, nil
 }
 
 func (c *Consumer) automaticCover(ctx context.Context, dir, input string, row video, duration int) error {
@@ -221,38 +267,55 @@ func (c *Consumer) automaticCover(ctx context.Context, dir, input string, row vi
 	if err := c.putFile(ctx, local, key, "image/jpeg"); err != nil {
 		return err
 	}
-	if err := c.service.store.setAutomaticCover(ctx, row.ID, "/storage/"+key); err != nil {
+	thumbURL := ""
+	if thumbLocal, ext, contentType, thumbErr := c.ffmpeg.GenerateThumbnail(ctx, local, dir); thumbErr == nil {
+		thumbKey := fmt.Sprintf("covers/%d/%d_auto_thumb.%s", row.AuthorID, row.ID, ext)
+		if putErr := c.putFile(ctx, thumbLocal, thumbKey, contentType); putErr == nil {
+			thumbURL = "/storage/" + thumbKey
+		}
+	}
+	if err := c.service.store.setAutomaticCover(ctx, row.ID, "/storage/"+key, thumbURL); err != nil {
 		return err
 	}
 	return c.service.invalidate(ctx, row.BVID)
 }
 
-func (c *Consumer) uploadQuality(ctx context.Context, dir string, p part, quality string) (string, error) {
+func (c *Consumer) uploadQuality(ctx context.Context, dir string, p part, quality string) (string, int64, error) {
 	local := filepath.Join(dir, quality)
 	entries, err := os.ReadDir(local)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	prefix := fmt.Sprintf("hls/%d/%d/%s/", p.VideoID, p.ID, quality)
 	group, uploadCtx := errgroup.WithContext(ctx)
 	group.SetLimit(8)
+	var totalBytes atomic.Int64
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".ts" {
 			continue
 		}
 		name := entry.Name()
 		group.Go(func() error {
-			return c.putFile(uploadCtx, filepath.Join(local, name), prefix+name, "video/mp2t")
+			path := filepath.Join(local, name)
+			info, statErr := os.Stat(path)
+			if statErr != nil {
+				return statErr
+			}
+			if err := c.putFile(uploadCtx, path, prefix+name, "video/mp2t"); err != nil {
+				return err
+			}
+			totalBytes.Add(info.Size())
+			return nil
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	key := prefix + "index.m3u8"
 	if err := c.putFile(ctx, filepath.Join(local, "index.m3u8"), key, "application/vnd.apple.mpegurl"); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return "/storage/" + key, nil
+	return "/storage/" + key, totalBytes.Load(), nil
 }
 
 func (c *Consumer) putFile(ctx context.Context, local, object, contentType string) (err error) {

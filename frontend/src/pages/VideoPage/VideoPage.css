@@ -229,22 +229,31 @@
   white-space: nowrap;
 }
 
-.video-author-card__btn {
+.video-author-card__actions {
   margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.video-author-card__btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   height: 30px;
-  padding: 0 16px;
+  padding: 0 12px;
   border-radius: 6px;
-  background: var(--bili-blue);
-  color: #ffffff;
-  font-size: 13px;
+  border: 1px solid var(--bili-border);
+  background: #ffffff;
+  color: var(--bili-text-1);
+  font-size: 12px;
   font-weight: 500;
 }
 
 .video-author-card__btn:hover {
-  background: var(--bili-blue-hover);
+  border-color: var(--bili-blue);
+  color: var(--bili-blue);
 }
 
 .video-parts-card {

@@ -12,6 +12,7 @@ import (
 
 	"simple_bilibili/backend/internal/middleware"
 	"simple_bilibili/backend/internal/pkg/errcode"
+	"simple_bilibili/backend/internal/pkg/pagination"
 	"simple_bilibili/backend/internal/pkg/response"
 )
 
@@ -32,7 +33,7 @@ func (h *Handler) categories(c *gin.Context) {
 }
 
 func (h *Handler) list(c *gin.Context) {
-	filter, ok := listQuery(c, "latest")
+	filter, ok := listQuery(c, pagination.Latest, false)
 	if !ok {
 		return
 	}
@@ -41,7 +42,7 @@ func (h *Handler) list(c *gin.Context) {
 }
 
 func (h *Handler) search(c *gin.Context) {
-	filter, ok := listQuery(c, "hot")
+	filter, ok := listQuery(c, pagination.Hot, false)
 	if !ok {
 		return
 	}
@@ -55,7 +56,7 @@ func (h *Handler) search(c *gin.Context) {
 }
 
 func (h *Handler) byAuthor(c *gin.Context) {
-	filter, ok := listQuery(c, "latest")
+	filter, ok := listQuery(c, pagination.Latest, false)
 	if !ok {
 		return
 	}
@@ -70,11 +71,11 @@ func (h *Handler) byAuthor(c *gin.Context) {
 }
 
 func (h *Handler) mine(c *gin.Context) {
-	filter, ok := listQuery(c, "latest")
+	filter, ok := listQuery(c, pagination.Latest, true)
 	if !ok {
 		return
 	}
-	filter.Mine, filter.AuthorID = true, c.GetInt64(middleware.UserIDKey)
+	filter.AuthorID = c.GetInt64(middleware.UserIDKey)
 	if value, present := c.GetQuery("status"); present {
 		status, err := strconv.ParseUint(value, 10, 8)
 		if err != nil || status > statusWithdrawn {
@@ -164,16 +165,21 @@ func codeParam(c *gin.Context) (string, bool) {
 	return code, true
 }
 
-func listQuery(c *gin.Context, defaultSort string) (listFilter, bool) {
-	page, pageErr := strconv.ParseInt(c.DefaultQuery("page", "1"), 10, 32)
+func listQuery(c *gin.Context, defaultSort string, mine bool) (listFilter, bool) {
 	size, sizeErr := strconv.ParseInt(c.DefaultQuery("page_size", "20"), 10, 32)
 	sort := c.DefaultQuery("sort", defaultSort)
-	if pageErr != nil || sizeErr != nil || page < 1 || size < 1 || size > 50 ||
-		(sort != "latest" && sort != "play" && sort != "danmaku" && sort != "hot") {
+	if sizeErr != nil || size < 1 || size > 50 ||
+		(sort != pagination.Latest && sort != pagination.Play && sort != pagination.Danmaku && sort != pagination.Hot) {
 		response.Fail(c, errcode.InvalidParams, "")
 		return listFilter{}, false
 	}
-	f := listFilter{Page: int(page), Size: int(size), Sort: sort}
+	f := listFilter{Size: int(size), Sort: sort, Mine: mine}
+	cursor, err := pagination.DecodeVideoCursor(c.Query("cursor"), sort, f.scope())
+	if err != nil {
+		response.Fail(c, errcode.InvalidParams, "")
+		return listFilter{}, false
+	}
+	f.Cursor = cursor
 	if value, present := c.GetQuery("category_id"); present {
 		id, err := strconv.ParseInt(value, 10, 32)
 		if err != nil || id <= 0 {

@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"simple_bilibili/backend/internal/infra/ffmpeg"
 	"simple_bilibili/backend/internal/infra/minio"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/modules/upload"
@@ -22,6 +23,8 @@ type Service struct {
 	publisher   *rocketmq.Producer
 	ids         *snowflake.Generator
 	logger      *slog.Logger
+	ffmpeg      *ffmpeg.Client
+	workDir     string
 	detailLoads singleflight.Group
 }
 

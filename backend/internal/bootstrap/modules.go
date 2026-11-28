@@ -17,6 +17,7 @@ import (
 	"simple_bilibili/backend/internal/modules/upload"
 	"simple_bilibili/backend/internal/modules/user"
 	"simple_bilibili/backend/internal/modules/video"
+	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/jwt"
 	"simple_bilibili/backend/internal/pkg/snowflake"
 	"simple_bilibili/backend/internal/ws"
@@ -33,7 +34,7 @@ type Modules struct {
 	Recommend   *recommend.Service
 }
 
-func NewModules(db *sqlx.DB, client *redis.Client, objects *minio.Client, publisher *rocketmq.Producer, tokens *jwt.Manager, ids *snowflake.Generator, logger *slog.Logger, hub *ws.Hub, uploadCfg config.Upload) Modules {
+func NewModules(db *sqlx.DB, client *redis.Client, objects *minio.Client, publisher *rocketmq.Producer, behavior *mq.BehaviorPublisher, tokens *jwt.Manager, ids *snowflake.Generator, logger *slog.Logger, hub *ws.Hub, uploadCfg config.Upload, socialCfg config.Social) Modules {
 	users := user.NewService(user.NewStore(db, client), objects, tokens, ids, logger)
 	uploads := upload.NewService(upload.NewStore(db), objects, client, ids, logger, upload.CleanupConfig{
 		Interval:  uploadCfg.CleanupInterval,
@@ -41,15 +42,16 @@ func NewModules(db *sqlx.DB, client *redis.Client, objects *minio.Client, publis
 		BatchSize: uploadCfg.CleanupBatchSize,
 	})
 	videos := video.NewService(video.NewStore(db, client), users, uploads, objects, publisher, ids, logger)
+	comments := comment.NewService(users, videos, comment.NewStore(db), publisher, ids, logger)
 
 	return Modules{
 		User:        users,
 		Video:       videos,
 		Upload:      uploads,
 		Danmaku:     danmaku.NewService(videos, danmaku.NewStore(db, client), hub, publisher, ids, logger),
-		Comment:     comment.NewService(users, videos),
-		Interaction: interaction.NewService(users, videos, interaction.NewStore(db, client), publisher, ids, logger),
-		Social:      social.NewService(users, videos),
-		Recommend:   recommend.NewService(users, videos),
+		Comment:     comments,
+		Interaction: interaction.NewService(users, videos, interaction.NewStore(db, client), publisher, behavior, ids, logger),
+		Social:      social.NewService(users, videos, comments, social.NewStore(db, client), objects, publisher, ids, logger, socialCfg.FanoutThreshold),
+		Recommend:   recommend.NewService(videos, recommend.NewStore(db, client), behavior, logger),
 	}
 }

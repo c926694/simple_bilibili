@@ -75,26 +75,16 @@ func (s *Service) Register(ctx context.Context, input registerInput) (authRespon
 }
 
 func (s *Service) Login(ctx context.Context, input loginInput) (authResponse, error) {
-	var result authResponse
-	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
-		// 持有共享行锁直到会话写入完成，密码更新随后可以撤销此次登录的会话。
-		accounts, err := s.store.loginAccounts(ctx, input.Account)
-		if err != nil {
-			return err
-		}
-		// 同一数字串可以同时是用户名和手机号，以匹配的密码确认账号。
-		account, err := matchLogin(accounts, input.Password)
-		if err != nil {
-			return err
-		}
-		// 验证通过后签发凭证并记录本次刷新会话。
-		result, err = s.startSession(ctx, account.profileResponse)
-		return err
-	})
+	accounts, err := s.store.loginAccounts(ctx, input.Account)
 	if err != nil {
 		return authResponse{}, err
 	}
-	return result, nil
+	// 同一数字串可以同时是用户名和手机号，以匹配的密码确认账号。
+	account, err := matchLogin(accounts, input.Password)
+	if err != nil {
+		return authResponse{}, err
+	}
+	return s.startSession(ctx, account.profileResponse)
 }
 
 func (s *Service) Refresh(ctx context.Context, value string) (tokenResponse, error) {

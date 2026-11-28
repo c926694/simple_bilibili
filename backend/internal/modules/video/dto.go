@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"simple_bilibili/backend/internal/modules/user"
+	"simple_bilibili/backend/internal/pkg/pagination"
 )
 
 type Detail struct {
@@ -42,27 +43,33 @@ type listFilter struct {
 	Mine       bool
 	Keyword    string
 	Sort       string
-	Page       int
 	Size       int
+	Cursor     *pagination.VideoCursor
 }
 
-func (f listFilter) offset() int64 { return int64(f.Page-1) * int64(f.Size) }
+func (f listFilter) scope() string {
+	if f.Mine {
+		return pagination.Mine
+	}
+	return pagination.Public
+}
 
 type videoItem struct {
-	ID          int64               `json:"id,string"`
-	BVID        string              `json:"bv_id"`
-	Title       string              `json:"title"`
-	Description string              `json:"description"`
-	CoverURL    string              `json:"cover_url"`
-	DurationSec int64               `json:"duration_sec"`
-	Status      uint8               `json:"status"`
-	PublishedAt *time.Time          `json:"published_at"`
-	CreatedAt   time.Time           `json:"created_at"`
-	Category    *Category           `json:"category"`
-	Author      *user.PublicSummary `json:"author"`
-	Stat        statistic           `json:"stat"`
-	Parts       *[]part             `json:"parts,omitempty"`
-	Tags        *[]string           `json:"tags,omitempty"`
+	ID            int64               `json:"id,string"`
+	BVID          string              `json:"bv_id"`
+	Title         string              `json:"title"`
+	Description   string              `json:"description"`
+	CoverURL      string              `json:"cover_url"`
+	CoverThumbURL string              `json:"cover_thumb_url"`
+	DurationSec   int64               `json:"duration_sec"`
+	Status        uint8               `json:"status"`
+	PublishedAt   *time.Time          `json:"published_at"`
+	CreatedAt     time.Time           `json:"created_at"`
+	Category      *Category           `json:"category"`
+	Author        *user.PublicSummary `json:"author"`
+	Stat          statistic           `json:"stat"`
+	Parts         *[]part             `json:"parts,omitempty"`
+	Tags          *[]string           `json:"tags,omitempty"`
 }
 
 type videoDetail struct {
@@ -72,10 +79,11 @@ type videoDetail struct {
 }
 
 type videoPage struct {
-	Items    []videoItem `json:"items"`
-	Total    int64       `json:"total"`
-	Page     int         `json:"page"`
-	PageSize int         `json:"page_size"`
+	Items      []videoItem `json:"items"`
+	Total      int64       `json:"total"`
+	PageSize   int         `json:"page_size"`
+	NextCursor string      `json:"next_cursor"`
+	HasMore    bool        `json:"has_more"`
 }
 
 type userPage struct {

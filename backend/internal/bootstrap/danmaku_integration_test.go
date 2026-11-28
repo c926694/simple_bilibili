@@ -83,7 +83,7 @@ func TestDanmakuIntegration(t *testing.T) {
 			keys = append(keys, "user:refresh:"+id, "rate:user:danmaku:"+id)
 		}
 		cacheKey := "video:detail:{" + bvid + "}"
-		keys = append(keys, cacheKey, cacheKey+":generation")
+		keys = append(keys, cacheKey)
 		for i := 0; i < 2; i++ {
 			key := fmt.Sprintf("danmaku:{%d:%d}", partID, i)
 			keys = append(keys, key+":history", key+":hot")
@@ -244,13 +244,13 @@ func TestDanmakuIntegration(t *testing.T) {
 		history.Items[2].TimeOffsetMS != 299999 || history.Items[2].Color != "#AABBCC" {
 		t.Fatalf("排序或颜色标准化不符: %+v", history)
 	}
-	waitVideoStat(t, c, bvid, 4, 0, 0)
+	waitVideoStats(t, c, app, bvid, map[string]int64{"danmaku_count": 4, "like_count": 0, "share_count": 0})
 	if _, err := app.producer.PublishJSON(ctx, mq.DanmakuPersistTopic, posted); err != nil {
 		t.Fatal(err)
 	}
 	c.call(t, http.MethodPost, path, second.Access, map[string]any{"part_id": part, "content": "重复消息之后", "time_offset_ms": 312000}, 0, nil)
 	c.call(t, http.MethodPost, path, second.Access, map[string]any{"part_id": part, "content": "超过尾帧", "time_offset_ms": 312001}, 10001, nil)
-	waitVideoStat(t, c, bvid, 5, 0, 0)
+	waitVideoStats(t, c, app, bvid, map[string]int64{"danmaku_count": 5, "like_count": 0, "share_count": 0})
 	var count int64
 	if err := app.db.GetContext(ctx, &count, "SELECT COUNT(*) FROM danmaku WHERE video_id = ?", videoID); err != nil {
 		t.Fatal(err)
@@ -268,7 +268,7 @@ func TestDanmakuIntegration(t *testing.T) {
 	if _, err := app.producer.PublishJSON(ctx, mq.VideoStatSyncTopic, mq.VideoStatDelta{EventID: ids.Next(), VideoID: videoID, ShareDelta: 1}); err != nil {
 		t.Fatal(err)
 	}
-	waitVideoStat(t, c, bvid, 5, 2, 1)
+	waitVideoStats(t, c, app, bvid, map[string]int64{"danmaku_count": 5, "like_count": 2, "share_count": 1})
 	if err := viewer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -351,41 +351,6 @@ func waitOnlineCount(t *testing.T, conn *websocket.Conn, wanted int) {
 		}
 		if packet.Type == "online_count" && packet.Data.Count == wanted {
 			return
-		}
-	}
-}
-
-func waitVideoStat(t *testing.T, c userIntegration, bvid string, danmakuCount, likes, shares int64) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		res, err := c.request(ctx, http.MethodGet, videosURL+"/"+bvid, "", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Code != 0 {
-			t.Fatalf("视频详情返回 %d，%s", res.Code, res.Msg)
-		}
-		var value struct {
-			Stat struct {
-				Danmaku int64 `json:"danmaku_count"`
-				Likes   int64 `json:"like_count"`
-				Shares  int64 `json:"share_count"`
-			} `json:"stat"`
-		}
-		if err := json.Unmarshal(res.Data, &value); err != nil {
-			t.Fatal(err)
-		}
-		if value.Stat.Danmaku == danmakuCount && value.Stat.Likes == likes && value.Stat.Shares == shares {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("视频统计为 %+v，期望弹幕 %d、点赞 %d、分享 %d", value.Stat, danmakuCount, likes, shares)
-		case <-ticker.C:
 		}
 	}
 }

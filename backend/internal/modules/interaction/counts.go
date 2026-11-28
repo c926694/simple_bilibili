@@ -14,10 +14,8 @@ import (
 )
 
 const (
-	playBuffer     = "interaction:{play}:buffer"
-	playPending    = "interaction:{play}:pending"
-	playGeneration = "interaction:{play}:generation"
-	playEvents     = "interaction:{play}:events"
+	playBuffer  = "interaction:{play}:buffer"
+	playPending = "interaction:{play}:pending"
 )
 
 var countPlay = redis.NewScript(`
@@ -32,27 +30,8 @@ return 0
 `)
 
 var takePlays = redis.NewScript(`
-if redis.call('EXISTS',KEYS[2]) == 0 then
-	if redis.call('EXISTS',KEYS[1]) == 0 then return {} end
+if redis.call('EXISTS',KEYS[2]) == 0 and redis.call('EXISTS',KEYS[1]) == 1 then
 	redis.call('RENAME',KEYS[1],KEYS[2])
-	redis.call('SET',KEYS[3],ARGV[1])
-end
-local values=redis.call('HGETALL',KEYS[2])
-table.insert(values,1,redis.call('GET',KEYS[3]))
-return values
-`)
-
-var claimPlayEvent = redis.NewScript(`
-if redis.call('GET',KEYS[1]) ~= ARGV[1] or redis.call('HEXISTS',KEYS[2],ARGV[2]) == 0 then return '' end
-redis.call('HSETNX',KEYS[3],ARGV[2],ARGV[3])
-return redis.call('HGET',KEYS[3],ARGV[2])
-`)
-
-var ackPlayEvent = redis.NewScript(`
-if redis.call('GET',KEYS[1]) == ARGV[1] and redis.call('HGET',KEYS[3],ARGV[2]) == ARGV[3] then
-	redis.call('HDEL',KEYS[2],ARGV[2])
-	redis.call('HDEL',KEYS[3],ARGV[2])
-	if redis.call('EXISTS',KEYS[2]) == 0 then redis.call('DEL',KEYS[1]) end
 end
 return 0
 `)
@@ -72,6 +51,9 @@ func (s *Service) Play(ctx context.Context, userID int64, ip, bvid string) (coun
 	id := strconv.FormatInt(published.ID, 10)
 	key := "interaction:{play}:seen:" + id + ":" + viewerKey(userID, ip)
 	counted, err := countPlay.Run(ctx, s.store.redis, []string{key, playBuffer}, max(published.DurationSec*3, 30), id).Int()
+	if err == nil && counted == 1 && userID > 0 {
+		s.behavior.Report(ctx, userID, published.ID, mq.BehaviorPlay)
+	}
 	return countedResponse{Counted: counted == 1}, err
 }
 
@@ -92,42 +74,35 @@ func (s *Service) Share(ctx context.Context, userID int64, ip, bvid string) (cou
 		return countedResponse{}, errors.Join(err, releaseShare.Run(releaseCtx, s.store.redis, []string{key}, id).Err())
 	}
 	s.wakeOutbox()
+	if userID > 0 {
+		s.behavior.Report(ctx, userID, published.ID, mq.BehaviorShare)
+	}
 	return countedResponse{Counted: true}, nil
 }
 
 func (s *Service) flushPlays(ctx context.Context) error {
 	cache := s.store.redis
-	batch, err := takePlays.Run(ctx, cache, []string{playBuffer, playPending, playGeneration}, s.ids.Next()).StringSlice()
-	if err != nil || len(batch) == 0 {
+	// 先补发待发送批次，保留同时进入缓冲区的新增播放量。
+	if err := takePlays.Run(ctx, cache, []string{playBuffer, playPending}).Err(); err != nil {
 		return err
 	}
-	keys := []string{playGeneration, playPending, playEvents}
-	for i := 1; i < len(batch); i += 2 {
-		videoKey := batch[i]
+	batch, err := cache.HGetAll(ctx, playPending).Result()
+	if err != nil {
+		return err
+	}
+	for videoKey, value := range batch {
 		videoID, err := strconv.ParseInt(videoKey, 10, 64)
 		if err != nil {
 			return err
 		}
-		delta, err := strconv.ParseInt(batch[i+1], 10, 64)
+		delta, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
 			return err
 		}
-		// Redis 保留待发增量及其事件 ID，失败后使用原 ID 重投。
-		id, err := claimPlayEvent.Run(ctx, cache, keys, batch[0], videoKey, s.ids.Next()).Text()
-		if err != nil {
+		if err := s.publishDelta(ctx, mq.VideoStatDelta{EventID: s.ids.Next(), VideoID: videoID, PlayDelta: delta}); err != nil {
 			return err
 		}
-		if id == "" {
-			continue
-		}
-		eventID, err := strconv.ParseInt(id, 10, 64)
-		if err != nil {
-			return err
-		}
-		if err := s.publishDelta(ctx, mq.VideoStatDelta{EventID: eventID, VideoID: videoID, PlayDelta: delta}); err != nil {
-			return err
-		}
-		if err := ackPlayEvent.Run(ctx, cache, keys, batch[0], videoKey, id).Err(); err != nil {
+		if err := cache.HDel(ctx, playPending, videoKey).Err(); err != nil {
 			return err
 		}
 	}

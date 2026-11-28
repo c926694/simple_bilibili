@@ -22,6 +22,25 @@ import './UploadPage.css'
 const ALLOWED_VIDEO_EXTS = ['.mp4', '.webm', '.mov', '.mkv']
 const ALLOWED_COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
 const MAX_COVER_BYTES = 5 * 1024 * 1024
+const MANAGE_PAGE_SIZE = 30
+
+function appendUniqueDetails(prev: VideoDetail[], incoming: VideoDetail[]): VideoDetail[] {
+  const seen = new Set(prev.map((item) => item.bv_id))
+  const merged = [...prev]
+  for (const item of incoming) {
+    if (!seen.has(item.bv_id)) {
+      seen.add(item.bv_id)
+      merged.push(item)
+    }
+  }
+  return merged
+}
+
+function mergeRefreshedHead(prev: VideoDetail[], head: VideoDetail[]): VideoDetail[] {
+  const headMap = new Map(head.map((item) => [item.bv_id, item]))
+  const tail = prev.filter((item) => !headMap.has(item.bv_id))
+  return [...head, ...tail]
+}
 
 interface UploadedVideoFile {
   uploadTaskId: string
@@ -88,7 +107,10 @@ export function UploadPage() {
   // 视频管理状态
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [myVideos, setMyVideos] = useState<VideoDetail[]>([])
+  const [myNextCursor, setMyNextCursor] = useState('')
+  const [myHasMore, setMyHasMore] = useState(false)
   const [myLoading, setMyLoading] = useState(false)
+  const [myLoadingMore, setMyLoadingMore] = useState(false)
   const [manageNotice, setManageNotice] = useState<{
     type: 'success' | 'error'
     text: string
@@ -124,14 +146,23 @@ export function UploadPage() {
       }
       if (!silent) {
         setMyLoading(true)
+        setMyNextCursor('')
+        setMyHasMore(false)
       }
       try {
         const res = await videoApi.listMyVideos({
           status: statusFilter === 'all' ? undefined : Number(statusFilter),
-          page: 1,
-          page_size: 30,
+          page_size: MANAGE_PAGE_SIZE,
         })
-        setMyVideos(res.items)
+        if (silent) {
+          setMyVideos((prev) =>
+            prev.length > MANAGE_PAGE_SIZE ? mergeRefreshedHead(prev, res.items) : res.items,
+          )
+        } else {
+          setMyVideos(res.items)
+          setMyNextCursor(res.next_cursor || '')
+          setMyHasMore(Boolean(res.has_more && res.next_cursor))
+        }
       } catch (err) {
         if (!silent) {
           setManageNotice({
@@ -147,6 +178,30 @@ export function UploadPage() {
     },
     [user, statusFilter],
   )
+
+  const handleLoadMoreMyVideos = async () => {
+    if (!user || myLoadingMore || !myHasMore || !myNextCursor) {
+      return
+    }
+    setMyLoadingMore(true)
+    try {
+      const res = await videoApi.listMyVideos({
+        status: statusFilter === 'all' ? undefined : Number(statusFilter),
+        cursor: myNextCursor,
+        page_size: MANAGE_PAGE_SIZE,
+      })
+      setMyVideos((prev) => appendUniqueDetails(prev, res.items))
+      setMyNextCursor(res.next_cursor || '')
+      setMyHasMore(Boolean(res.has_more && res.next_cursor))
+    } catch (err) {
+      setManageNotice({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : '加载更多视频失败',
+      })
+    } finally {
+      setMyLoadingMore(false)
+    }
+  }
 
   useEffect(() => {
     if (activeTab === 'manage' && user) {
@@ -1127,6 +1182,23 @@ export function UploadPage() {
                       </article>
                     )
                   })}
+                </div>
+              )}
+
+              {!myLoading && myVideos.length > 0 && (
+                <div className="manage-load-more">
+                  {myHasMore && myNextCursor ? (
+                    <button
+                      type="button"
+                      className="upload-secondary-btn"
+                      disabled={myLoadingMore}
+                      onClick={() => void handleLoadMoreMyVideos()}
+                    >
+                      {myLoadingMore ? '正在加载更多...' : '加载更多'}
+                    </button>
+                  ) : (
+                    <span className="manage-load-more__end">已展示全部视频</span>
+                  )}
                 </div>
               )}
             </section>

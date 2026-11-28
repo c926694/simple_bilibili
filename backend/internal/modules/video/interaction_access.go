@@ -17,6 +17,10 @@ type PublishedVideo struct {
 
 type Summary = videoItem
 
+func (s *Service) CategoryEnabled(ctx context.Context, id int32) (bool, error) {
+	return s.store.categoryEnabled(ctx, id)
+}
+
 type PartSummary struct {
 	ID          int64  `db:"id"`
 	VideoID     int64  `db:"video_id"`

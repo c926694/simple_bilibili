@@ -41,7 +41,7 @@ func TestTranscodeQualityAndLowerQualities(t *testing.T) {
 	}
 
 	qualities := PlannedQualities(meta)
-	if len(qualities) != 2 || qualities[0].Name != "720p" || qualities[1].Name != "480p" {
+	if len(qualities) != 3 || qualities[0].Name != "720p" || qualities[1].Name != "480p" || qualities[2].Name != "360p" {
 		t.Fatalf("清晰度规划不符: %+v", qualities)
 	}
 
@@ -57,8 +57,31 @@ func TestTranscodeQualityAndLowerQualities(t *testing.T) {
 	if err := client.TranscodeLowerQualities(t.Context(), sample, outDir, meta, qualities[1:], 4); err != nil {
 		t.Fatalf("低清晰度转码失败: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "480p", "index.m3u8")); err != nil {
-		t.Fatalf("480p 播放列表缺失: %v", err)
+	for _, name := range []string{"480p", "360p"} {
+		if _, err := os.Stat(filepath.Join(outDir, name, "index.m3u8")); err != nil {
+			t.Fatalf("%s 播放列表缺失: %v", name, err)
+		}
+	}
+
+	master := BuildMasterPlaylist([]MasterVariant{
+		{Name: "720p", Width: 1280, Height: 720, Bandwidth: 1_800_000, URI: "720p/index.m3u8"},
+		{Name: "360p", Width: 640, Height: 360, Bandwidth: 420_000, URI: "360p/index.m3u8"},
+	})
+	if !strings.Contains(master, "#EXT-X-STREAM-INF:BANDWIDTH=420000,RESOLUTION=640x360\n360p/index.m3u8") {
+		t.Fatalf("主播放列表格式不符: %s", master)
+	}
+
+	coverPath := filepath.Join(dir, "cover.jpg")
+	if err := client.ExtractCover(t.Context(), sample, coverPath, meta.DurationSec); err != nil {
+		t.Fatalf("提取封面失败: %v", err)
+	}
+	thumbPath, ext, contentType, err := client.GenerateThumbnail(t.Context(), coverPath, dir)
+	if err != nil {
+		t.Fatalf("生成封面缩略图失败: %v", err)
+	}
+	info, err := os.Stat(thumbPath)
+	if err != nil || info.Size() == 0 || ext == "" || contentType == "" {
+		t.Fatalf("封面缩略图无效: err=%v ext=%q ct=%q", err, ext, contentType)
 	}
 }
 

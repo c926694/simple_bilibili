@@ -5,7 +5,7 @@ import { formatDuration } from '../../utils/format'
 import './HlsPlayer.css'
 
 interface QualityOption {
-  key: '1080p' | '720p' | '480p'
+  key: 'auto' | '1080p' | '720p' | '480p' | '360p'
   label: string
   url: string
 }
@@ -49,6 +49,9 @@ export function HlsPlayer({
       return []
     }
     const list: QualityOption[] = []
+    if (part.hls_master_url) {
+      list.push({ key: 'auto', label: '自动', url: part.hls_master_url })
+    }
     if (part.hls_1080p_url) {
       list.push({ key: '1080p', label: '1080P 高清', url: part.hls_1080p_url })
     }
@@ -58,10 +61,25 @@ export function HlsPlayer({
     if (part.hls_480p_url) {
       list.push({ key: '480p', label: '480P 清晰', url: part.hls_480p_url })
     }
+    if (part.hls_360p_url) {
+      list.push({ key: '360p', label: '360P 流畅', url: part.hls_360p_url })
+    }
     return list
   }, [part])
 
+  const defaultQualityKey = useMemo<QualityOption['key'] | ''>(() => {
+    if (qualities.length === 0) {
+      return ''
+    }
+    if (qualities.some((q) => q.key === 'auto')) {
+      return 'auto'
+    }
+    const fallback = qualities.find((q) => q.key === '480p') ?? qualities.find((q) => q.key === '720p')
+    return (fallback ?? qualities[0]).key
+  }, [qualities])
+
   const [selectedQualityKey, setSelectedQualityKey] = useState<QualityOption['key'] | ''>('')
+  const [autoActiveHeight, setAutoActiveHeight] = useState<number>(0)
   const [playbackRate, setPlaybackRate] = useState(1)
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(false)
@@ -75,12 +93,13 @@ export function HlsPlayer({
     if (qualities.length === 0) {
       return null
     }
-    return qualities.find((q) => q.key === selectedQualityKey) ?? qualities[0]
-  }, [qualities, selectedQualityKey])
+    return qualities.find((q) => q.key === selectedQualityKey) ?? qualities.find((q) => q.key === defaultQualityKey) ?? qualities[0]
+  }, [qualities, selectedQualityKey, defaultQualityKey])
 
-  // 切换分 P 时重置播放状态并默认选中最高可用清晰度
+  // 切换分 P 时重置播放状态并默认启用自适应清晰度
   useEffect(() => {
-    setSelectedQualityKey(qualities[0]?.key ?? '')
+    setSelectedQualityKey(defaultQualityKey)
+    setAutoActiveHeight(0)
     setCurrentTime(0)
     setDuration(part?.duration_sec ?? 0)
     setPlaying(false)
@@ -88,7 +107,7 @@ export function HlsPlayer({
     onPlayStateChange?.(false)
     setPlayerError('')
     pendingResumeRef.current = null
-  }, [part?.id, part?.duration_sec, qualities, onTimeChange, onPlayStateChange])
+  }, [part?.id, part?.duration_sec, defaultQualityKey, onTimeChange, onPlayStateChange])
 
   // 加载当前清晰度的 HLS 流
   useEffect(() => {
@@ -121,15 +140,31 @@ export function HlsPlayer({
     }
 
     if (Hls.isSupported()) {
+      const isAuto = activeQuality.key === 'auto'
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        startLevel: isAuto ? 0 : -1,
+        capLevelToPlayerSize: isAuto,
+        maxBufferLength: 15,
+        maxMaxBufferLength: 30,
+        maxBufferSize: 20 * 1000 * 1000,
+        abrEwmaDefaultEstimate: 500_000,
       })
       hlsRef.current = hls
       hls.loadSource(activeQuality.url)
       hls.attachMedia(videoEl)
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         applyResume()
+      })
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+        if (!isAuto) {
+          return
+        }
+        const level = hls.levels[data.level]
+        if (level?.height) {
+          setAutoActiveHeight(level.height)
+        }
       })
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
@@ -403,7 +438,9 @@ export function HlsPlayer({
                 >
                   {qualities.map((q) => (
                     <option key={q.key} value={q.key}>
-                      {q.label}
+                      {q.key === 'auto' && autoActiveHeight > 0
+                        ? `自动 (${autoActiveHeight}P)`
+                        : q.label}
                     </option>
                   ))}
                 </select>

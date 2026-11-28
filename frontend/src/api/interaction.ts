@@ -1,4 +1,4 @@
-import { apiRequest } from './client'
+import { apiRequest, tokenStorage } from './client'
 import type {
   CheckinResponse,
   CheckinStatus,
@@ -97,6 +97,25 @@ export const interactionApi = {
         auth: true,
       },
     )
+  },
+
+  reportProgressKeepalive(bvid: string, partId: string, progressSec: number): void {
+    const token = tokenStorage.getAccessToken()
+    if (!token) {
+      return
+    }
+    void fetch(`/api/v1/videos/${encodeURIComponent(bvid)}/progress`, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        part_id: partId,
+        progress_sec: Math.max(0, Math.floor(progressSec)),
+      }),
+    }).catch(() => {})
   },
 
   listFavoriteFolders(userId?: string): Promise<FavoriteFolder[]> {

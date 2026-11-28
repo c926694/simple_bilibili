@@ -11,7 +11,6 @@ import (
 	"simple_bilibili/backend/internal/modules/video"
 	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/errcode"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 type progressResponse struct {
@@ -119,10 +118,7 @@ func (s *Service) DeleteHistory(ctx context.Context, userID int64, bvid string) 
 		videoID = published.ID
 	}
 	cutoff := time.Now().UTC().Truncate(time.Microsecond)
-	return s.userTx(ctx, userID, func(ctx context.Context) error {
-		// 同一用户的删除与批量回写共用用户行锁。
-		return s.store.removeHistory(ctx, userID, videoID, cutoff)
-	})
+	return s.store.removeHistory(ctx, userID, videoID, cutoff)
 }
 
 func (s *Service) mergedHistory(ctx context.Context, userID, videoID int64) ([]mq.WatchHistoryEvent, error) {
@@ -190,31 +186,22 @@ func (s *Service) persistHistory(ctx context.Context, batch []rocketmq.Message) 
 		}
 		return ordered[i].UserID < ordered[j].UserID
 	})
-	return tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
-		var currentUser int64
-		var marks map[string]int64
-		rows := make([]mq.WatchHistoryEvent, 0, len(ordered))
-		for _, row := range ordered {
-			if currentUser != row.UserID {
-				currentUser = row.UserID
-				// 按用户 ID 顺序加锁，再读取删除时间。
-				if err := s.users.LockForUpdate(ctx, currentUser); err != nil {
-					if err == errcode.UserNotFound {
-						marks = nil
-						continue
-					}
-					return err
-				}
-				var err error
-				marks, err = s.store.cutoffs(ctx, currentUser)
-				if err != nil {
-					return err
-				}
-			}
-			if marks != nil && afterDelete(row, marks) {
-				rows = append(rows, row)
+	var currentUser int64
+	var marks map[string]int64
+	rows := make([]mq.WatchHistoryEvent, 0, len(ordered))
+	for _, row := range ordered {
+		if currentUser != row.UserID {
+			currentUser = row.UserID
+			// 同批次的同一用户共用删除截止时间。
+			var err error
+			marks, err = s.store.cutoffs(ctx, currentUser)
+			if err != nil {
+				return err
 			}
 		}
-		return s.store.upsertHistory(ctx, rows)
-	})
+		if afterDelete(row, marks) {
+			rows = append(rows, row)
+		}
+	}
+	return s.store.upsertHistory(ctx, rows)
 }

@@ -12,8 +12,11 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"simple_bilibili/backend/internal/middleware"
+	"simple_bilibili/backend/internal/modules/comment"
 	"simple_bilibili/backend/internal/modules/danmaku"
 	"simple_bilibili/backend/internal/modules/interaction"
+	"simple_bilibili/backend/internal/modules/recommend"
+	"simple_bilibili/backend/internal/modules/social"
 	"simple_bilibili/backend/internal/modules/upload"
 	"simple_bilibili/backend/internal/modules/user"
 	"simple_bilibili/backend/internal/modules/video"
@@ -58,6 +61,14 @@ func (a *App) serveAPI(ctx context.Context, listener net.Listener) (err error) {
 	group.Go(func() error { return a.Modules.Danmaku.RunPersistence(runCtx, a.messaging) })
 	group.Go(func() error { return a.Modules.Video.RunStatSync(runCtx, a.messaging) })
 	group.Go(func() error { return a.Modules.Interaction.Run(runCtx, a.messaging) })
+	group.Go(func() error { return a.Modules.Comment.Run(runCtx) })
+	group.Go(func() error { return a.Modules.Social.Run(runCtx, a.messaging) })
+	group.Go(func() error { a.behavior.Run(runCtx); return nil })
+	group.Go(func() error { return a.Modules.Recommend.RunBehavior(runCtx, a.messaging) })
+	group.Go(func() error {
+		a.Modules.Recommend.RunRefresh(runCtx, a.recommend.HotRefreshInterval)
+		return nil
+	})
 	group.Go(func() error { return a.Modules.Upload.RunCleanup(runCtx, a.Modules.Video.ReferencedRawKeys) })
 	a.logger.Info("API 已启动", "addr", listener.Addr().String())
 
@@ -91,6 +102,11 @@ func (a *App) router() (*gin.Engine, error) {
 	danmaku.RegisterRoutes(router, danmaku.NewHandler(a.Modules.Danmaku, a.logger), auth, optionalAuth,
 		middleware.RateLimitByUser(a.redis, a.logger, "danmaku", 3, 5*time.Second))
 	interaction.RegisterRoutes(api, interaction.NewHandler(a.Modules.Interaction, a.logger), auth, optionalAuth)
+	comment.RegisterRoutes(api, comment.NewHandler(a.Modules.Comment, a.logger), auth, optionalAuth,
+		middleware.RateLimitByUser(a.redis, a.logger, "comment", 3, 10*time.Second))
+	social.RegisterRoutes(api, social.NewHandler(a.Modules.Social, a.logger), auth, optionalAuth,
+		middleware.RateLimitByUser(a.redis, a.logger, "dynamic", 3, 10*time.Second))
+	recommend.RegisterRoutes(api, recommend.NewHandler(a.Modules.Recommend, a.logger), auth, optionalAuth)
 	return router, nil
 }
 

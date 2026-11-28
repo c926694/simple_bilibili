@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"simple_bilibili/backend/internal/modules/video"
+	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/errcode"
+	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 func (s *Service) Folders(ctx context.Context, viewer, owner int64) ([]Folder, error) {
@@ -19,11 +21,8 @@ func (s *Service) Folders(ctx context.Context, viewer, owner int64) ([]Folder, e
 		return nil, errcode.Unauthorized
 	}
 	if viewer == owner {
-		if err := s.userTx(ctx, owner, func(ctx context.Context) error {
-			// 本人的收藏夹列表始终包含一个默认夹。
-			_, err := s.ensureDefault(ctx, owner)
-			return err
-		}); err != nil {
+		// 本人的收藏夹列表始终包含一个默认夹。
+		if _, err := s.ensureDefault(ctx, owner); err != nil {
 			return nil, err
 		}
 	}
@@ -37,9 +36,8 @@ func (s *Service) CreateFolder(ctx context.Context, userID int64, input folderIn
 
 func (s *Service) EditFolder(ctx context.Context, userID, id int64, input folderInput) (Folder, error) {
 	var row Folder
-	err := s.userTx(ctx, userID, func(ctx context.Context) error {
+	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
 		var err error
-		// 在用户锁内确认收藏夹仍归当前用户。
 		row, err = s.ownedFolder(ctx, userID, id)
 		if err != nil {
 			return err
@@ -51,7 +49,7 @@ func (s *Service) EditFolder(ctx context.Context, userID, id int64, input folder
 }
 
 func (s *Service) DeleteFolder(ctx context.Context, userID, id int64) error {
-	return s.userTx(ctx, userID, func(ctx context.Context) error {
+	return s.writeInteraction(ctx, func(ctx context.Context) error {
 		// 默认夹由三连使用，始终保留。
 		folder, err := s.ownedFolder(ctx, userID, id)
 		if err != nil {
@@ -145,7 +143,11 @@ func (s *Service) SetFavorites(ctx context.Context, userID int64, bvid string, t
 		return favoriteResponse{}, err
 	}
 	var result favoriteResponse
-	err = s.userTx(ctx, userID, func(ctx context.Context) error {
+	err = s.writeInteraction(ctx, func(ctx context.Context) error {
+		// 对同一视频同时提交的收藏夹列表按顺序替换。
+		if err := s.store.ensureInteraction(ctx, s.ids.Next(), userID, published.ID); err != nil {
+			return err
+		}
 		folders, err := s.store.foldersByIDs(ctx, target)
 		if err != nil {
 			return err
@@ -165,6 +167,9 @@ func (s *Service) SetFavorites(ctx context.Context, userID int64, bvid string, t
 		}
 		return s.delta(ctx, published.ID, 0, 0, result.Delta, 0)
 	})
+	if err == nil && result.Delta == 1 {
+		s.behavior.Report(ctx, userID, published.ID, mq.BehaviorFavorite)
+	}
 	return result, err
 }
 
@@ -205,23 +210,23 @@ func (s *Service) favoriteForTriple(ctx context.Context, userID, videoID int64) 
 	if len(folders) > 0 {
 		return favoriteResponse{Favorited: true, FolderIDs: stringIDs(folders)}, nil
 	}
-	folder, err := s.ensureDefault(ctx, userID)
+	folderID, err := s.ensureDefault(ctx, userID)
 	if err != nil {
 		return favoriteResponse{}, err
 	}
-	if err := s.store.addFavorite(ctx, s.ids.Next(), userID, videoID, folder.ID); err != nil {
+	if err := s.store.addFavorite(ctx, s.ids.Next(), userID, videoID, folderID); err != nil {
 		return favoriteResponse{}, err
 	}
-	return favoriteResponse{Favorited: true, FolderIDs: stringIDs([]int64{folder.ID}), Delta: 1}, nil
+	return favoriteResponse{Favorited: true, FolderIDs: stringIDs([]int64{folderID}), Delta: 1}, nil
 }
 
-func (s *Service) ensureDefault(ctx context.Context, userID int64) (Folder, error) {
+func (s *Service) ensureDefault(ctx context.Context, userID int64) (int64, error) {
 	folder, err := s.store.defaultFolder(ctx, userID)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return folder, err
+		return folder.ID, err
 	}
 	folder = Folder{ID: s.ids.Next(), UserID: userID, Title: "默认收藏夹", IsDefault: true, CreatedAt: time.Now().UTC().Truncate(time.Second)}
-	return folder, s.store.insertFolder(ctx, folder)
+	return s.store.insertDefaultFolder(ctx, folder)
 }
 
 func (s *Service) ownedFolder(ctx context.Context, userID, id int64) (Folder, error) {

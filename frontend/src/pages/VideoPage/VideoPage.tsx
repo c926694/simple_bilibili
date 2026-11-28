@@ -3,10 +3,13 @@ import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError, tokenStorage } from '../../api/client'
 import { buildVideoRoomWsUrl, DANMAKU_SEGMENT_MS, danmakuApi } from '../../api/danmaku'
 import { interactionApi } from '../../api/interaction'
+import { recommendApi } from '../../api/recommend'
 import { videoApi } from '../../api/video'
 import { BiliHeader } from '../../components/BiliHeader/BiliHeader'
+import { CommentSection } from '../../components/CommentSection/CommentSection'
 import { DanmakuBar } from '../../components/DanmakuBar/DanmakuBar'
 import { DanmakuLayer } from '../../components/DanmakuLayer/DanmakuLayer'
+import { FollowButton } from '../../components/FollowButton/FollowButton'
 import { HlsPlayer } from '../../components/HlsPlayer/HlsPlayer'
 import { UserAvatar } from '../../components/UserAvatar/UserAvatar'
 import { VideoActionBar } from '../../components/VideoActionBar/VideoActionBar'
@@ -190,22 +193,18 @@ export function VideoPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [video?.bv_id, video?.status, user?.id])
 
-  // 加载同分区相关视频
+  // 加载相关推荐视频
   useEffect(() => {
-    if (!video) {
+    if (!video || video.status !== 3) {
+      setRelated([])
       return
     }
     let cancelled = false
-    videoApi
-      .listVideos({
-        category_id: video.category?.id,
-        sort: 'latest',
-        page: 1,
-        page_size: 8,
-      })
+    recommendApi
+      .listRelatedVideos(video.bv_id, 8)
       .then((res) => {
         if (!cancelled) {
-          setRelated(res.items.filter((item) => item.bv_id !== video.bv_id).slice(0, 6))
+          setRelated(res.items.filter((item) => item.bv_id !== video.bv_id).slice(0, 8))
         }
       })
       .catch(() => {
@@ -216,7 +215,7 @@ export function VideoPage() {
     return () => {
       cancelled = true
     }
-  }, [video?.bv_id, video?.category?.id])
+  }, [video?.bv_id, video?.status])
 
   const requestedPartIndex = Number(searchParams.get('p') || '1')
   const activePart = useMemo(() => {
@@ -260,7 +259,7 @@ export function VideoPage() {
   }, [video?.bv_id, video?.status])
 
   const flushProgress = useCallback(
-    (force = false) => {
+    (force = false, keepalive = false) => {
       if (!user || !video || video.status !== 3 || !activePart) {
         return
       }
@@ -270,12 +269,16 @@ export function VideoPage() {
         return
       }
       lastReportedProgressRef.current = { partId: activePart.id, sec }
+      if (keepalive) {
+        interactionApi.reportProgressKeepalive(video.bv_id, activePart.id, sec)
+        return
+      }
       void interactionApi.reportProgress(video.bv_id, activePart.id, sec).catch(() => {})
     },
     [user, video, activePart],
   )
 
-  // 播放期间每 5 秒上报一次观看进度
+  // 播放期间每 15 秒上报一次观看进度
   useEffect(() => {
     if (!user || !video || video.status !== 3 || !activePart || !playerPlaying) {
       return
@@ -283,11 +286,11 @@ export function VideoPage() {
     flushProgress(false)
     const timer = window.setInterval(() => {
       flushProgress(false)
-    }, 5000)
+    }, 15000)
     return () => window.clearInterval(timer)
   }, [user, video, activePart, playerPlaying, flushProgress])
 
-  // 暂停或离开页面时补报一次当前进度
+  // 暂停或切后台/关闭页面时补报一次当前进度
   useEffect(() => {
     if (!user || !video || video.status !== 3 || !activePart) {
       return
@@ -298,8 +301,20 @@ export function VideoPage() {
   }, [playerPlaying, user, video, activePart, flushProgress])
 
   useEffect(() => {
+    const handlePageHide = () => {
+      flushProgress(false, true)
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushProgress(false, true)
+      }
+    }
+    window.addEventListener('pagehide', handlePageHide)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => {
-      flushProgress(false)
+      window.removeEventListener('pagehide', handlePageHide)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      flushProgress(false, true)
     }
   }, [flushProgress])
 
@@ -716,6 +731,27 @@ export function VideoPage() {
                   </div>
                 )}
               </div>
+
+              {video.status === 3 && (
+                <CommentSection
+                  bvid={video.bv_id}
+                  videoAuthorId={video.author.id}
+                  initialTotalCount={video.stat.comment_count}
+                  currentUser={user}
+                  onRequireLogin={() => openAuthModal('login')}
+                  onTotalCountChange={(totalAll) =>
+                    setVideo((prev) => {
+                      if (!prev || prev.stat.comment_count === totalAll) {
+                        return prev
+                      }
+                      return {
+                        ...prev,
+                        stat: { ...prev.stat, comment_count: totalAll },
+                      }
+                    })
+                  }
+                />
+              )}
             </section>
 
             <aside className="video-page__side">
@@ -734,9 +770,12 @@ export function VideoPage() {
                   <p className="video-author-card__bio">
                     {video.author.bio || `UP 主 UID ${video.author.id}`}
                   </p>
-                  <Link to={`/space/${video.author.id}`} className="video-author-card__btn">
-                    访问空间
-                  </Link>
+                  <div className="video-author-card__actions">
+                    <FollowButton targetUserId={video.author.id} fetchStatus size="sm" />
+                    <Link to={`/space/${video.author.id}`} className="video-author-card__btn">
+                      访问空间
+                    </Link>
+                  </div>
                 </div>
               </div>
 
@@ -774,7 +813,7 @@ export function VideoPage() {
               )}
 
               <div className="video-related-card">
-                <h2 className="video-related-card__title">同分区推荐</h2>
+                <h2 className="video-related-card__title">相关推荐</h2>
                 {related.length === 0 ? (
                   <div className="video-related-empty">暂无更多相关视频</div>
                 ) : (
@@ -786,8 +825,13 @@ export function VideoPage() {
                         className="video-related-item"
                       >
                         <div className="video-related-item__cover">
-                          {item.cover_url ? (
-                            <img src={item.cover_url} alt={item.title} loading="lazy" />
+                          {item.cover_thumb_url || item.cover_url ? (
+                            <img
+                              src={item.cover_thumb_url || item.cover_url}
+                              alt={item.title}
+                              loading="lazy"
+                              decoding="async"
+                            />
                           ) : (
                             <span className="video-related-item__placeholder">无封面</span>
                           )}

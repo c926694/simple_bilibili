@@ -2,7 +2,7 @@ import { apiRequest } from './client'
 import type {
   Category,
   CreateVideoRequest,
-  PagedList,
+  CursorList,
   UpdateVideoRequest,
   VideoDetail,
   VideoSearchResponse,
@@ -32,10 +32,10 @@ export const videoApi = {
   listVideos(params: {
     category_id?: number
     sort?: VideoSortOption
-    page?: number
+    cursor?: string
     page_size?: number
-  } = {}): Promise<PagedList<VideoSummary>> {
-    return apiRequest<PagedList<VideoSummary>>(`/api/v1/videos${buildQuery(params)}`, {
+  } = {}): Promise<CursorList<VideoSummary>> {
+    return apiRequest<CursorList<VideoSummary>>(`/api/v1/videos${buildQuery(params)}`, {
       method: 'GET',
       auth: false,
     })
@@ -45,7 +45,7 @@ export const videoApi = {
     keyword: string
     category_id?: number
     sort?: VideoSortOption
-    page?: number
+    cursor?: string
     page_size?: number
   }): Promise<VideoSearchResponse> {
     return apiRequest<VideoSearchResponse>(`/api/v1/videos/search${buildQuery(params)}`, {
@@ -63,9 +63,9 @@ export const videoApi = {
 
   listUserVideos(
     userId: string,
-    params: { sort?: VideoSortOption; page?: number; page_size?: number } = {},
-  ): Promise<PagedList<VideoSummary>> {
-    return apiRequest<PagedList<VideoSummary>>(
+    params: { sort?: VideoSortOption; cursor?: string; page_size?: number } = {},
+  ): Promise<CursorList<VideoSummary>> {
+    return apiRequest<CursorList<VideoSummary>>(
       `/api/v1/users/${encodeURIComponent(userId)}/videos${buildQuery(params)}`,
       {
         method: 'GET',
@@ -84,10 +84,10 @@ export const videoApi = {
 
   listMyVideos(params: {
     status?: number | string
-    page?: number
+    cursor?: string
     page_size?: number
-  } = {}): Promise<PagedList<VideoDetail>> {
-    return apiRequest<PagedList<VideoDetail>>(`/api/v1/videos/mine${buildQuery(params)}`, {
+  } = {}): Promise<CursorList<VideoDetail>> {
+    return apiRequest<CursorList<VideoDetail>>(`/api/v1/videos/mine${buildQuery(params)}`, {
       method: 'GET',
       auth: true,
     })

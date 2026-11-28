@@ -10,10 +10,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"simple_bilibili/backend/internal/config"
 	"simple_bilibili/backend/internal/mq"
@@ -67,8 +70,7 @@ func TestInteractionIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		keys := []string{"rate:auth:register:" + c.ip, "interaction:{play}:buffer", "interaction:{play}:pending",
-			"interaction:{play}:generation", "interaction:{play}:events"}
+		keys := []string{"rate:auth:register:" + c.ip, "interaction:{play}:buffer", "interaction:{play}:pending"}
 		for _, v := range videos {
 			for _, table := range []string{"interaction_stat_outbox", "video_stat_event", "watch_history", "coin_ledger",
 				"favorite_item", "video_interaction", "video_part", "video_stat"} {
@@ -80,7 +82,7 @@ func TestInteractionIntegration(t *testing.T) {
 				t.Error(err)
 			}
 			cache := "video:detail:{" + v.code + "}"
-			keys = append(keys, cache, cache+":generation", fmt.Sprintf("interaction:{play}:seen:%d:ip:%s", v.id, c.ip), fmt.Sprintf("interaction:share:%d:ip:%s", v.id, c.ip))
+			keys = append(keys, cache, fmt.Sprintf("interaction:{play}:seen:%d:ip:%s", v.id, c.ip), fmt.Sprintf("interaction:share:%d:ip:%s", v.id, c.ip))
 			for _, userID := range users {
 				keys = append(keys, fmt.Sprintf("interaction:{play}:seen:%d:user:%s", v.id, userID), fmt.Sprintf("interaction:share:%d:user:%s", v.id, userID))
 			}
@@ -173,7 +175,7 @@ func TestInteractionIntegration(t *testing.T) {
 	if receipt.Count != 2 || receipt.Added != 2 || receipt.Balance != 9 {
 		t.Fatalf("并发投币回执不符: %+v", receipt)
 	}
-	waitInteractionStat(t, c, first.code, "coin_count", 2)
+	waitInteractionStat(t, c, app, first.code, "coin_count", 2)
 	checkConcurrentCodes(t, func(index int) (userEnvelope, error) {
 		return c.request(ctx, http.MethodPost, videosURL+"/"+videos[index].code+"/coin", poor, map[string]any{"count": 1, "request_id": "poor-" + strconv.Itoa(index)})
 	}, 0, 40001)
@@ -190,17 +192,15 @@ func TestInteractionIntegration(t *testing.T) {
 	if !triple.Liked || !triple.Favorited || triple.Reason != "insufficient_coins" || triple.Balance != 0 || triple.Added != 0 || len(triple.Folders) != 1 {
 		t.Fatalf("余额不足三连结果不符: %+v", triple)
 	}
-	waitInteractionStat(t, c, third.code, "like_count", 1)
-	waitInteractionStat(t, c, third.code, "favorite_count", 1)
+	waitVideoStats(t, c, app, third.code, map[string]int64{"like_count": 1, "favorite_count": 1})
 	c.call(t, http.MethodPost, thirdPath+"/triple", author, map[string]string{"request_id": "author-triple"}, 0, &triple)
 	if !triple.Liked || !triple.Favorited || triple.Reason != "self_video" || triple.Added != 0 {
 		t.Fatalf("自己的稿件三连结果不符: %+v", triple)
 	}
 	var liked struct{ Delta int }
-	c.call(t, http.MethodPost, firstPath+"/like", viewer, nil, 0, &liked)
-	if liked.Delta != 1 {
-		t.Fatalf("点赞增量为 %d", liked.Delta)
-	}
+	checkConcurrentDeltas(t, func() (userEnvelope, error) {
+		return c.request(t.Context(), http.MethodPost, firstPath+"/like", viewer, nil)
+	})
 	c.call(t, http.MethodPost, firstPath+"/like", viewer, nil, 0, &liked)
 	if liked.Delta != 0 {
 		t.Fatalf("重复点赞增量为 %d", liked.Delta)
@@ -210,7 +210,7 @@ func TestInteractionIntegration(t *testing.T) {
 		t.Fatalf("取消点赞增量为 %d", liked.Delta)
 	}
 
-	verifyFavoriteFolders(t, c, viewer, poor, users[1], first)
+	verifyFavoriteFolders(t, c, app, viewer, poor, users[1], first)
 	verifyPlaybackCounts(t, c, app, viewer, users[1], first)
 	verifyWatchHistory(t, c, app, ids, viewer, users[1], first, second)
 	mixed := register("intAuto")
@@ -241,7 +241,41 @@ func checkConcurrentCodes(t *testing.T, run func(int) (userEnvelope, error), fir
 	}
 }
 
-func verifyFavoriteFolders(t *testing.T, c userIntegration, viewer, other, owner string, v interactionFixture) {
+func checkConcurrentDeltas(t *testing.T, run func() (userEnvelope, error)) {
+	t.Helper()
+	type result struct {
+		envelope userEnvelope
+		err      error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for range 2 {
+		go func() {
+			<-start
+			value, err := run()
+			results <- result{value, err}
+		}()
+	}
+	close(start)
+	var deltas []int
+	for range 2 {
+		value := <-results
+		if value.err != nil || value.envelope.Code != 0 {
+			t.Fatalf("并发互动返回错误码 %d，错误 %v", value.envelope.Code, value.err)
+		}
+		var body struct{ Delta int }
+		if err := json.Unmarshal(value.envelope.Data, &body); err != nil {
+			t.Fatal(err)
+		}
+		deltas = append(deltas, body.Delta)
+	}
+	slices.Sort(deltas)
+	if !slices.Equal(deltas, []int{0, 1}) {
+		t.Fatalf("并发互动增量为 %v", deltas)
+	}
+}
+
+func verifyFavoriteFolders(t *testing.T, c userIntegration, app *App, viewer, other, owner string, v interactionFixture) {
 	t.Helper()
 	const path = "/api/v1/favorite-folders"
 	type folder struct {
@@ -251,6 +285,9 @@ func verifyFavoriteFolders(t *testing.T, c userIntegration, viewer, other, owner
 		Public  bool `json:"is_public"`
 		Count   int  `json:"item_count"`
 	}
+	checkConcurrentCodes(t, func(int) (userEnvelope, error) {
+		return c.request(t.Context(), http.MethodGet, path, viewer, nil)
+	}, 0, 0)
 	var folders []folder
 	c.call(t, http.MethodGet, path, viewer, nil, 0, &folders)
 	if len(folders) != 1 || !folders[0].Default {
@@ -275,11 +312,15 @@ func verifyFavoriteFolders(t *testing.T, c userIntegration, viewer, other, owner
 		Delta     int
 		FolderIDs []string `json:"favorite_folder_ids"`
 	}
-	c.call(t, http.MethodPut, p, viewer, map[string]any{"folder_ids": []string{private.ID, public.ID}}, 0, &favorites)
-	if favorites.Delta != 1 || len(favorites.FolderIDs) != 2 {
+	target := map[string]any{"folder_ids": []string{private.ID, public.ID}}
+	checkConcurrentDeltas(t, func() (userEnvelope, error) {
+		return c.request(t.Context(), http.MethodPut, p, viewer, target)
+	})
+	c.call(t, http.MethodPut, p, viewer, target, 0, &favorites)
+	if favorites.Delta != 0 || len(favorites.FolderIDs) != 2 {
 		t.Fatalf("新增多夹收藏返回 %+v", favorites)
 	}
-	waitInteractionStat(t, c, v.code, "favorite_count", 1)
+	waitInteractionStat(t, c, app, v.code, "favorite_count", 1)
 	var listing struct {
 		Folder folder
 		Items  []integrationVideo
@@ -298,9 +339,9 @@ func verifyFavoriteFolders(t *testing.T, c userIntegration, viewer, other, owner
 	if !state.Favorited || len(state.FolderIDs) != 1 || state.FolderIDs[0] != public.ID {
 		t.Fatalf("删除一个收藏夹后的状态不符: %+v", state)
 	}
-	waitInteractionStat(t, c, v.code, "favorite_count", 1)
+	waitInteractionStat(t, c, app, v.code, "favorite_count", 1)
 	c.call(t, http.MethodDelete, path+"/"+public.ID, viewer, nil, 0, nil)
-	waitInteractionStat(t, c, v.code, "favorite_count", 0)
+	waitInteractionStat(t, c, app, v.code, "favorite_count", 0)
 }
 
 func verifyPlaybackCounts(t *testing.T, c userIntegration, app *App, viewer, viewerID string, v interactionFixture) {
@@ -324,8 +365,7 @@ func verifyPlaybackCounts(t *testing.T, c userIntegration, app *App, viewer, vie
 	if err != nil || ttl > 135*time.Second || ttl < 130*time.Second {
 		t.Fatalf("45 秒视频去重期限为 %s，错误 %v", ttl, err)
 	}
-	waitInteractionStat(t, c, v.code, "play_count", 2)
-	waitInteractionStat(t, c, v.code, "share_count", 1)
+	waitVideoStats(t, c, app, v.code, map[string]int64{"play_count": 2, "share_count": 1})
 }
 
 func verifyWatchHistory(t *testing.T, c userIntegration, app *App, ids *snowflake.Generator, access, userID string, first, second interactionFixture) {
@@ -360,21 +400,21 @@ func verifyWatchHistory(t *testing.T, c userIntegration, app *App, ids *snowflak
 		t.Fatalf("热进度返回 %+v", state)
 	}
 	var stored int64
-	if err := app.db.GetContext(t.Context(), &stored, "SELECT COUNT(*) FROM watch_history WHERE user_id = ?", userID); err != nil {
-		t.Fatal(err)
+	hotKey := "watch:{" + userID + "}:hot"
+	exists, err := app.redis.HExists(t.Context(), hotKey, strconv.FormatInt(first.id, 10)).Result()
+	if err != nil || !exists {
+		t.Fatalf("Redis 热进度存在状态为 %t，错误 %v", exists, err)
 	}
-	if stored != 0 {
-		t.Fatal("读取热进度前，历史应仍未写入 MySQL")
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
+	// 账户行仍被占用时，消费者可以保存历史。
 	waitInteraction(t, func() bool {
 		if err := app.db.GetContext(t.Context(), &stored, "SELECT COUNT(*) FROM watch_history WHERE user_id = ?", userID); err != nil {
 			t.Fatal(err)
 		}
 		return stored == 1
 	})
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	var old mq.WatchHistoryEvent
 	if err := app.db.GetContext(t.Context(), &old, "SELECT id,user_id,video_id,part_id,progress_sec,watched_at FROM watch_history WHERE user_id = ? AND video_id = ?", userID, first.id); err != nil {
 		t.Fatal(err)
@@ -509,24 +549,64 @@ func verifyInteractionCheckin(t *testing.T, c userIntegration, app *App, access,
 	}
 }
 
-func waitInteractionStat(t *testing.T, c userIntegration, bvid, field string, wanted int64) {
+func waitInteractionStat(t *testing.T, c userIntegration, app *App, bvid, field string, wanted int64) {
 	t.Helper()
-	var last int64
+	waitVideoStats(t, c, app, bvid, map[string]int64{field: wanted})
+}
+
+func waitVideoStats(t *testing.T, c userIntegration, app *App, bvid string, wanted map[string]int64) {
+	t.Helper()
+	var id int64
+	if err := app.db.GetContext(t.Context(), &id, "SELECT id FROM video WHERE bv_id = ?", bvid); err != nil {
+		t.Fatal(err)
+	}
+	fields := make([]string, 0, len(wanted))
+	for field := range wanted {
+		fields = append(fields, field)
+	}
+	slices.Sort(fields)
+	stats := make([]int64, len(fields))
+	dest := make([]any, len(fields))
+	for i := range stats {
+		dest[i] = &stats[i]
+	}
+	type detail struct{ Stat map[string]int64 }
+	cacheKey := "video:detail:{" + bvid + "}"
+	// 等待消费者提交统计并删除旧缓存，再发起会回填缓存的 HTTP 请求。
 	waitInteraction(t, func() bool {
-		response, err := c.request(t.Context(), http.MethodGet, videosURL+"/"+bvid, "", nil)
+		if err := app.db.QueryRowContext(t.Context(), "SELECT "+strings.Join(fields, ", ")+" FROM video_stat WHERE video_id = ?", id).Scan(dest...); err != nil {
+			t.Fatal(err)
+		}
+		for i, field := range fields {
+			if stats[i] != wanted[field] {
+				return false
+			}
+		}
+		data, err := app.redis.Get(t.Context(), cacheKey).Bytes()
+		if err == redis.Nil {
+			return true
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if response.Code != 0 {
-			t.Fatalf("读取视频详情返回 %d", response.Code)
-		}
-		var payload struct{ Stat map[string]int64 }
-		if err := json.Unmarshal(response.Data, &payload); err != nil {
+		var cached detail
+		if err := json.Unmarshal(data, &cached); err != nil {
 			t.Fatal(err)
 		}
-		last = payload.Stat[field]
-		return last == wanted
+		for field, value := range wanted {
+			if current, ok := cached.Stat[field]; !ok || current != value {
+				return false
+			}
+		}
+		return true
 	})
+	var result detail
+	c.call(t, http.MethodGet, videosURL+"/"+bvid, "", nil, 0, &result)
+	for field, value := range wanted {
+		if current, ok := result.Stat[field]; !ok || current != value {
+			t.Fatalf("视频统计 %s 为 %d，期望 %d", field, current, value)
+		}
+	}
 }
 
 func waitInteraction(t *testing.T, ready func() bool) {

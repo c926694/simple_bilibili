@@ -749,3 +749,15 @@
   height: 14px;
   width: 42%;
 }
+
+.manage-load-more {
+  margin-top: 20px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.manage-load-more__end {
+  font-size: 13px;
+  color: var(--bili-text-3);
+}

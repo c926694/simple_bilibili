@@ -3,9 +3,8 @@ package interaction
 import "time"
 
 type interactionRow struct {
-	ID        int64 `db:"id"`
-	Liked     bool  `db:"liked"`
-	CoinCount int   `db:"coin_count"`
+	Liked     bool `db:"liked"`
+	CoinCount int  `db:"coin_count"`
 }
 
 type ledgerRow struct {
