@@ -12,8 +12,8 @@ type NotificationVideo struct {
 }
 
 func (s *Service) NotificationVideosByIDs(ctx context.Context, ids []int64) (map[int64]NotificationVideo, error) {
-	var rows []NotificationVideo
-	if err := s.store.selectByIDs(ctx, &rows, "SELECT id, bv_id, title, cover_url FROM video WHERE id IN (?)", ids); err != nil {
+	rows, err := s.store.notificationVideos(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	result := make(map[int64]NotificationVideo, len(rows))

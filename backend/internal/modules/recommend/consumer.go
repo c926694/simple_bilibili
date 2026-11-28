@@ -53,7 +53,12 @@ func (s *Service) consumeBehaviors(ctx context.Context, messages []rocketmq.Mess
 	if err != nil {
 		return err
 	}
-	added, err := s.store.recordBehaviors(ctx, batch)
+	var added []mq.UserBehaviorEvent
+	err = s.store.inTransaction(ctx, func(ctx context.Context) error {
+		var err error
+		added, err = s.store.insertBehaviors(ctx, batch)
+		return err
+	})
 	if err != nil || len(added) == 0 {
 		return err
 	}

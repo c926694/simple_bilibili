@@ -5,7 +5,6 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
-	"simple_bilibili/backend/internal/pkg/errcode"
 	"simple_bilibili/backend/internal/pkg/tx"
 )
 
@@ -83,55 +82,50 @@ func (s *Store) foldersByIDs(ctx context.Context, ids []int64) ([]Folder, error)
 	return rows, err
 }
 
-func (s *Store) addFavorite(ctx context.Context, id, userID, videoID, folderID int64) error {
-	conn := tx.Executor(ctx, s.db)
-	result, err := conn.ExecContext(ctx, "INSERT IGNORE INTO favorite_item (id,folder_id,user_id,video_id) VALUES (?,?,?,?)", id, folderID, userID, videoID)
+func (s *Store) insertFavorite(ctx context.Context, id, userID, videoID, folderID int64) (bool, error) {
+	result, err := tx.Executor(ctx, s.db).ExecContext(ctx,
+		"INSERT IGNORE INTO favorite_item (id,folder_id,user_id,video_id) VALUES (?,?,?,?)", id, folderID, userID, videoID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	n, err := result.RowsAffected()
-	if err != nil || n == 0 {
-		return err
-	}
-	result, err = conn.ExecContext(ctx, "UPDATE favorite_folder SET item_count = item_count + 1 WHERE id = ?", folderID)
+	return n > 0, err
+}
+
+func (s *Store) deleteFavorite(ctx context.Context, videoID, folderID int64) (bool, error) {
+	result, err := tx.Executor(ctx, s.db).ExecContext(ctx, "DELETE FROM favorite_item WHERE folder_id = ? AND video_id = ?", folderID, videoID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	n, err = result.RowsAffected()
-	if err == nil && n == 0 {
-		return errcode.FavoriteFolderNotFound
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Store) changeFolderCount(ctx context.Context, folderID int64, delta int) (bool, error) {
+	query := "UPDATE favorite_folder SET item_count = item_count + ? WHERE id = ?"
+	if delta < 0 {
+		query = "UPDATE favorite_folder SET item_count = GREATEST(item_count + ?, 0) WHERE id = ?"
 	}
+	result, err := tx.Executor(ctx, s.db).ExecContext(ctx, query, delta, folderID)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Store) deleteFolderItems(ctx context.Context, id int64) error {
+	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, "DELETE FROM favorite_item WHERE folder_id = ?", id)
 	return err
 }
 
-func (s *Store) removeFavorite(ctx context.Context, videoID, folderID int64) error {
-	conn := tx.Executor(ctx, s.db)
-	result, err := conn.ExecContext(ctx, "DELETE FROM favorite_item WHERE folder_id = ? AND video_id = ?", folderID, videoID)
+func (s *Store) deleteFolder(ctx context.Context, id int64) (bool, error) {
+	result, err := tx.Executor(ctx, s.db).ExecContext(ctx, "DELETE FROM favorite_folder WHERE id = ?", id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	n, err := result.RowsAffected()
-	if err != nil || n == 0 {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, "UPDATE favorite_folder SET item_count = GREATEST(item_count - 1, 0) WHERE id = ?", folderID)
-	return err
-}
-
-func (s *Store) deleteFolder(ctx context.Context, id int64) error {
-	conn := tx.Executor(ctx, s.db)
-	if _, err := conn.ExecContext(ctx, "DELETE FROM favorite_item WHERE folder_id = ?", id); err != nil {
-		return err
-	}
-	result, err := conn.ExecContext(ctx, "DELETE FROM favorite_folder WHERE id = ?", id)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
-		return errcode.FavoriteFolderNotFound
-	}
-	return err
+	return n > 0, err
 }
 
 func (s *Store) stillFavorited(ctx context.Context, userID int64, ids []int64) (map[int64]bool, error) {

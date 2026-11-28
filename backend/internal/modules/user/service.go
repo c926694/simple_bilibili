@@ -44,8 +44,17 @@ func (s *Service) NicknamesByIDs(ctx context.Context, ids []int64) (map[int64]st
 }
 
 func (s *Service) Register(ctx context.Context, input registerInput) (authResponse, error) {
-	if err := s.store.checkRegistration(ctx, input); err != nil {
+	conflicts, err := s.store.registrationConflicts(ctx, input)
+	if err != nil {
 		return authResponse{}, err
+	}
+	switch {
+	case conflicts.username:
+		return authResponse{}, errcode.UsernameExists
+	case conflicts.email:
+		return authResponse{}, errcode.EmailExists
+	case conflicts.phone:
+		return authResponse{}, errcode.PhoneExists
 	}
 	newAccount := account{profileResponse: profileResponse{
 		ID: s.ids.Next(), Username: input.Username, Nickname: input.Nickname,

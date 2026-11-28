@@ -23,6 +23,10 @@ func NewStore(db *sqlx.DB, client *redis.Client) *Store {
 	return &Store{db: db, redis: client}
 }
 
+func (s *Store) inTransaction(ctx context.Context, run func(context.Context) error) error {
+	return tx.WithTx(ctx, s.db, run)
+}
+
 func (s *Store) segment(ctx context.Context, videoID, partID, segment int64) ([]Message, error) {
 	items := []Message{}
 	start := segment * segmentDurationMS

@@ -9,10 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"simple_bilibili/backend/internal/mq"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
-
-const notificationColumns = "id, sender_id, notify_type, target_type, target_id, content, is_read, created_at"
 
 const unreadTTL = 300 * time.Second
 
@@ -63,29 +60,12 @@ func (s *Service) Unread(ctx context.Context, userID int64) (unreadCount, error)
 	return unreadCount{counts[0] + counts[1] + counts[2] + counts[3], counts[0], counts[1], counts[2], counts[3]}, nil
 }
 
-type unreadRow struct {
-	Kind  uint8 `db:"notify_type"`
-	Count int64 `db:"n"`
-}
-
-func (s *Store) unread(ctx context.Context, userID int64) ([]unreadRow, error) {
-	var rows []unreadRow
-	err := s.db.SelectContext(ctx, &rows, "SELECT notify_type, COUNT(*) AS n FROM notification FORCE INDEX (idx_notification_receiver_unread) WHERE receiver_id = ? AND is_read = 0 GROUP BY notify_type", userID)
-	return rows, err
-}
-
 func (s *Service) SaveNotification(ctx context.Context, event mq.NotificationEvent) error {
 	if event.ReceiverID == event.SenderID {
 		return nil
 	}
-	result, err := tx.Executor(ctx, s.store.db).ExecContext(ctx, `INSERT IGNORE INTO notification
-  (id,receiver_id,sender_id,notify_type,target_type,target_id,content,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-		event.ID, event.ReceiverID, event.SenderID, event.NotifyType, event.TargetType, event.TargetID, event.Content, event.CreatedAt)
-	if err != nil {
-		return err
-	}
-	inserted, err := result.RowsAffected()
-	if err != nil || inserted == 0 {
+	inserted, err := s.store.insertNotification(ctx, event)
+	if err != nil || !inserted {
 		return err
 	}
 	// 缓存尚未建立时由查询回填，以数据库统计为准。
@@ -110,17 +90,7 @@ type readInput struct {
 }
 
 func (s *Service) ReadNotifications(ctx context.Context, receiver int64, input readInput) (unreadCount, error) {
-	where := " WHERE receiver_id = ? AND is_read = 0"
-	args := []any{receiver}
-	if input.ID != nil {
-		where += " AND id = ?"
-		args = append(args, *input.ID)
-	}
-	if input.Kind != nil {
-		where += " AND notify_type = ?"
-		args = append(args, *input.Kind)
-	}
-	if err := s.store.exec(ctx, "UPDATE notification SET is_read = 1"+where, args...); err != nil {
+	if err := s.store.markNotificationsRead(ctx, receiver, input.ID, input.Kind); err != nil {
 		return unreadCount{}, err
 	}
 	if err := s.store.redis.Del(ctx, unreadKey(receiver)).Err(); err != nil {
@@ -189,24 +159,4 @@ func (s *Service) NotificationList(ctx context.Context, receiver int64, kind uin
 		result.NextCursor = nextCursor(p, rows[len(rows)-1].position, true)
 	}
 	return result, nil
-}
-
-func (s *Store) notifications(ctx context.Context, receiver int64, kind uint8, p cursorPage) ([]notificationRow, int64, error) {
-	where := " WHERE receiver_id = ?"
-	args := []any{receiver}
-	index := "idx_notification_receiver_time"
-	if kind != 0 {
-		where += " AND notify_type = ?"
-		args = append(args, kind)
-		index = "idx_notification_receiver_type_time"
-	}
-	var total int64
-	if err := s.db.GetContext(ctx, &total, "SELECT COUNT(*) FROM notification"+where, args...); err != nil {
-		return nil, 0, err
-	}
-	where, args = seek(where, "created_at", "id", args, p.After)
-	var rows []notificationRow
-	err := s.db.SelectContext(ctx, &rows, "SELECT "+notificationColumns+" FROM notification FORCE INDEX ("+index+")"+
-		where+" ORDER BY created_at DESC, id DESC LIMIT ?", append(args, p.Size+1)...)
-	return rows, total, err
 }

@@ -5,15 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
-
-	"github.com/jmoiron/sqlx"
 
 	"simple_bilibili/backend/internal/config"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/mq"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 func (s *Service) RunStatSync(ctx context.Context, cfg config.RocketMQ) error {
@@ -34,7 +30,7 @@ func (s *Service) consumeStatBatch(ctx context.Context, batch []rocketmq.Message
 			s.logger.WarnContext(ctx, "跳过无效的视频统计增量", "msg_id", msg.MsgID, "error", err)
 			continue
 		}
-		bvid, err := s.store.applyStatDelta(ctx, event)
+		bvid, err := s.applyStatDelta(ctx, event)
 		if errors.Is(err, sql.ErrNoRows) {
 			s.logger.WarnContext(ctx, "跳过不存在的视频统计增量", "video_id", event.VideoID)
 			continue
@@ -50,51 +46,28 @@ func (s *Service) consumeStatBatch(ctx context.Context, batch []rocketmq.Message
 	return nil
 }
 
-func (s *Store) applyStatDelta(ctx context.Context, event mq.VideoStatDelta) (string, error) {
-	fields := []struct {
-		column string
-		delta  int64
-	}{
-		{"play_count", event.PlayDelta}, {"danmaku_count", event.DanmakuDelta}, {"like_count", event.LikeDelta},
-		{"coin_count", event.CoinDelta}, {"favorite_count", event.FavoriteDelta}, {"share_count", event.ShareDelta}, {"comment_count", event.CommentDelta},
-	}
-	updates := make([]string, 0, len(fields))
-	args := make([]any, 0, len(fields)+1)
-	for _, field := range fields {
-		if field.delta == 0 {
-			continue
-		}
-		updates = append(updates, field.column+" = "+field.column+" + ?")
-		args = append(args, field.delta)
-	}
-
+func (s *Service) applyStatDelta(ctx context.Context, event mq.VideoStatDelta) (string, error) {
 	var bvid string
-	err := s.inTransaction(ctx, func(ctx context.Context) error {
-		conn := tx.Executor(ctx, s.db)
-		if err := sqlx.GetContext(ctx, conn, &bvid, "SELECT bv_id FROM video WHERE id = ?", event.VideoID); err != nil {
+	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
+		var err error
+		bvid, err = s.store.videoCodeByID(ctx, event.VideoID)
+		if err != nil {
 			return err
 		}
-		if len(updates) == 0 {
+		if event.PlayDelta == 0 && event.DanmakuDelta == 0 && event.LikeDelta == 0 && event.CoinDelta == 0 &&
+			event.FavoriteDelta == 0 && event.ShareDelta == 0 && event.CommentDelta == 0 {
 			return nil
 		}
 		// 增量与处理记录同一事务提交，重复事件不会再次增加计数。
-		result, err := conn.ExecContext(ctx, "INSERT IGNORE INTO video_stat_event (id, video_id) VALUES (?, ?)", event.EventID, event.VideoID)
-		if err != nil {
-			return fmt.Errorf("写入视频统计处理记录: %w", err)
-		}
-		inserted, err := result.RowsAffected()
-		if err != nil || inserted == 0 {
+		inserted, err := s.store.insertStatEvent(ctx, event.EventID, event.VideoID)
+		if err != nil || !inserted {
 			return err
 		}
-		result, err = conn.ExecContext(ctx, "UPDATE video_stat SET "+strings.Join(updates, ", ")+" WHERE video_id = ?", append(args, event.VideoID)...)
-		if err != nil {
-			return fmt.Errorf("更新视频统计: %w", err)
-		}
-		changed, err := result.RowsAffected()
+		updated, err := s.store.updateStat(ctx, event)
 		if err != nil {
 			return err
 		}
-		if changed != 1 {
+		if !updated {
 			return fmt.Errorf("视频 %d 没有统计记录", event.VideoID)
 		}
 		return nil

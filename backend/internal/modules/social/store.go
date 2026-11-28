@@ -16,18 +16,19 @@ type Store struct {
 
 func NewStore(db *sqlx.DB, client *redis.Client) *Store { return &Store{db: db, redis: client} }
 
+func (s *Store) inTransaction(ctx context.Context, run func(context.Context) error) error {
+	return tx.WithTx(ctx, s.db, run)
+}
+
 func (s *Store) exec(ctx context.Context, q string, args ...any) error {
 	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, q, args...)
 	return err
 }
 
-func (s *Store) byIDs(ctx context.Context, dst any, q string, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
+func seek(where, stamp, id string, args []any, after *position) (string, []any) {
+	if after == nil {
+		return where, args
 	}
-	query, args, err := sqlx.In(q, ids)
-	if err != nil {
-		return err
-	}
-	return sqlx.SelectContext(ctx, tx.Executor(ctx, s.db), dst, s.db.Rebind(query), args...)
+	return where + " AND (" + stamp + " < ? OR (" + stamp + " = ? AND " + id + " < ?))",
+		append(args, after.CreatedAt, after.CreatedAt, after.ID)
 }

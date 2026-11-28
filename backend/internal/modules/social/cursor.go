@@ -5,8 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"simple_bilibili/backend/internal/pkg/errcode"
 	"time"
+
+	"simple_bilibili/backend/internal/pkg/errcode"
 )
 
 type cursorWire struct {
@@ -40,12 +41,4 @@ func nextCursor(p cursorPage, last position, more bool) string {
 	stamp := last.CreatedAt.UnixNano()
 	raw, _ := json.Marshal(cursorWire{p.Scope, last.ID, &stamp})
 	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func seek(where, stamp, id string, args []any, after *position) (string, []any) {
-	if after == nil {
-		return where, args
-	}
-	return where + " AND (" + stamp + " < ? OR (" + stamp + " = ? AND " + id + " < ?))",
-		append(args, after.CreatedAt, after.CreatedAt, after.ID)
 }

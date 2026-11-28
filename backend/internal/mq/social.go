@@ -1,12 +1,6 @@
 package mq
 
-import (
-	"context"
-	"encoding/json"
-	"time"
-
-	"github.com/jmoiron/sqlx"
-)
+import "time"
 
 type DynamicFanoutEvent struct {
 	DynamicID   int64     `json:"dynamic_id,string"`
@@ -24,20 +18,4 @@ type NotificationEvent struct {
 	TargetID   *int64    `json:"target_id,string"`
 	Content    string    `json:"content"`
 	CreatedAt  time.Time `json:"created_at"`
-}
-
-func EnqueueSocial(ctx context.Context, conn sqlx.ExtContext, id int64, topic string, event any) error {
-	payload, err := json.Marshal(event)
-	if err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, "INSERT INTO social_outbox (id,topic,payload) VALUES (?,?,?)", id, topic, payload)
-	return err
-}
-
-func EnqueueNotification(ctx context.Context, conn sqlx.ExtContext, event NotificationEvent) error {
-	if event.SenderID == event.ReceiverID {
-		return nil
-	}
-	return EnqueueSocial(ctx, conn, event.ID, NotificationTopic, event)
 }

@@ -126,19 +126,21 @@ func (s *Store) hotRows(ctx context.Context, userID, videoID int64) ([]mq.WatchH
 	return rows, nil
 }
 
+func (s *Store) markHistoryCutoff(ctx context.Context, userID, videoID int64, cutoff time.Time) error {
+	field := "all"
+	if videoID != 0 {
+		field = strconv.FormatInt(videoID, 10)
+	}
+	hot, deletes := historyKeys(userID)
+	return deleteProgress.Run(ctx, s.redis, []string{hot, deletes}, field, cutoff.UnixMicro()).Err()
+}
+
 func (s *Store) removeHistory(ctx context.Context, userID, videoID int64, cutoff time.Time) error {
 	query := "DELETE FROM watch_history WHERE user_id = ? AND watched_at <= ?"
 	args := []any{userID, cutoff}
-	field := "all"
 	if videoID != 0 {
 		query += " AND video_id = ?"
 		args = append(args, videoID)
-		field = strconv.FormatInt(videoID, 10)
-	}
-	// 先记录删除截止时间，让批量消费者过滤已删除的进度。
-	hot, deletes := historyKeys(userID)
-	if err := deleteProgress.Run(ctx, s.redis, []string{hot, deletes}, field, cutoff.UnixMicro()).Err(); err != nil {
-		return err
 	}
 	_, err := s.db.ExecContext(ctx, query, args...)
 	return err

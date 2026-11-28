@@ -10,7 +10,6 @@ import (
 	"simple_bilibili/backend/internal/modules/video"
 	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/errcode"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 func (s *Service) Folders(ctx context.Context, viewer, owner int64) ([]Folder, error) {
@@ -36,7 +35,7 @@ func (s *Service) CreateFolder(ctx context.Context, userID int64, input folderIn
 
 func (s *Service) EditFolder(ctx context.Context, userID, id int64, input folderInput) (Folder, error) {
 	var row Folder
-	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		var err error
 		row, err = s.ownedFolder(ctx, userID, id)
 		if err != nil {
@@ -62,8 +61,15 @@ func (s *Service) DeleteFolder(ctx context.Context, userID, id int64) error {
 		if err != nil {
 			return err
 		}
-		if err := s.store.deleteFolder(ctx, id); err != nil {
+		if err := s.store.deleteFolderItems(ctx, id); err != nil {
 			return err
+		}
+		deleted, err := s.store.deleteFolder(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			return errcode.FavoriteFolderNotFound
 		}
 		// 只统计已从该用户所有收藏夹中删除的视频。
 		left, err := s.store.stillFavorited(ctx, userID, videos)
@@ -180,14 +186,20 @@ func (s *Service) replaceFavorites(ctx context.Context, userID, videoID int64, t
 	}
 	for _, id := range current {
 		if !slices.Contains(target, id) {
-			if err := s.store.removeFavorite(ctx, videoID, id); err != nil {
+			removed, err := s.store.deleteFavorite(ctx, videoID, id)
+			if err != nil {
 				return favoriteResponse{}, err
+			}
+			if removed {
+				if _, err := s.store.changeFolderCount(ctx, id, -1); err != nil {
+					return favoriteResponse{}, err
+				}
 			}
 		}
 	}
 	for _, id := range target {
 		if !slices.Contains(current, id) {
-			if err := s.store.addFavorite(ctx, s.ids.Next(), userID, videoID, id); err != nil {
+			if err := s.addFavorite(ctx, userID, videoID, id); err != nil {
 				return favoriteResponse{}, err
 			}
 		}
@@ -214,10 +226,23 @@ func (s *Service) favoriteForTriple(ctx context.Context, userID, videoID int64) 
 	if err != nil {
 		return favoriteResponse{}, err
 	}
-	if err := s.store.addFavorite(ctx, s.ids.Next(), userID, videoID, folderID); err != nil {
+	if err := s.addFavorite(ctx, userID, videoID, folderID); err != nil {
 		return favoriteResponse{}, err
 	}
 	return favoriteResponse{Favorited: true, FolderIDs: stringIDs([]int64{folderID}), Delta: 1}, nil
+}
+
+func (s *Service) addFavorite(ctx context.Context, userID, videoID, folderID int64) error {
+	// 同一条收藏关系只增加一次收藏夹计数。
+	inserted, err := s.store.insertFavorite(ctx, s.ids.Next(), userID, videoID, folderID)
+	if err != nil || !inserted {
+		return err
+	}
+	changed, err := s.store.changeFolderCount(ctx, folderID, 1)
+	if err == nil && !changed {
+		return errcode.FavoriteFolderNotFound
+	}
+	return err
 }
 
 func (s *Service) ensureDefault(ctx context.Context, userID int64) (int64, error) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"image"
 	"image/png"
 	"net"
@@ -17,11 +18,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	miniogo "github.com/minio/minio-go/v7"
 
 	"simple_bilibili/backend/internal/config"
+	"simple_bilibili/backend/internal/infra/outbox"
 	"simple_bilibili/backend/internal/modules/social"
 	"simple_bilibili/backend/internal/mq"
+	"simple_bilibili/backend/internal/pkg/snowflake"
+	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 const (
@@ -106,6 +111,9 @@ func TestSocialIntegration(t *testing.T) {
 	}
 	viewer, small, large, other := users[0], users[1], users[2], users[3]
 
+	t.Run("业务和发件箱一起回退", func(t *testing.T) {
+		verifySocialOutboxRollback(t, app, viewer.User.ID, small.User.ID)
+	})
 	t.Run("关注计数和游标", func(t *testing.T) {
 		verifySocialFollows(t, c, viewer, small, large, other)
 	})
@@ -115,6 +123,62 @@ func TestSocialIntegration(t *testing.T) {
 	t.Run("投稿动态和站内通知", func(t *testing.T) {
 		verifySocialNotifications(t, c, app, cfg, viewer, small)
 	})
+}
+
+func verifySocialOutboxRollback(t *testing.T, app *App, sourceID, targetID string) {
+	t.Helper()
+	ctx := t.Context()
+	source, err := strconv.ParseInt(sourceID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := strconv.ParseInt(targetID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := snowflake.New(1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := mq.NotificationEvent{ID: ids.Next(), ReceiverID: target, SenderID: source, NotifyType: 3,
+		Content: "关注了你", CreatedAt: time.Now().UTC()}
+	destination := outbox.NewStore(app.db)
+	rollback := errors.New("测试事务回退")
+	err = tx.WithTx(ctx, app.db, func(ctx context.Context) error {
+		if err := app.Modules.User.ChangeFollowCounts(ctx, source, target, 1); err != nil {
+			return err
+		}
+		if err := destination.Enqueue(ctx, event.ID, mq.NotificationTopic, event); err != nil {
+			return err
+		}
+		accounts, err := app.Modules.User.SocialAccounts(ctx, []int64{source, target})
+		if err != nil {
+			return err
+		}
+		var exists bool
+		if err := sqlx.GetContext(ctx, tx.Executor(ctx, app.db), &exists,
+			"SELECT EXISTS(SELECT 1 FROM social_outbox WHERE id = ?)", event.ID); err != nil {
+			return err
+		}
+		if accounts[source].Following != 1 || accounts[target].Followers != 1 || !exists {
+			t.Errorf("事务内的关注计数或发件箱记录不符: %v，已记录 %t", accounts, exists)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("事务返回 %v，期望测试回退错误", err)
+	}
+	accounts, err := app.Modules.User.SocialAccounts(ctx, []int64{source, target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exists bool
+	if err := app.db.GetContext(ctx, &exists, "SELECT EXISTS(SELECT 1 FROM social_outbox WHERE id = ?)", event.ID); err != nil {
+		t.Fatal(err)
+	}
+	if accounts[source].Following != 0 || accounts[target].Followers != 0 || exists {
+		t.Fatalf("回退后的关注计数或发件箱记录不符: %v，已记录 %t", accounts, exists)
+	}
 }
 
 func verifySocialFollows(t *testing.T, c userIntegration, viewer, small, large, other socialTestUser) {

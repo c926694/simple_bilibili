@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 const bitmapTTL = 93 * 24 * time.Hour
@@ -118,16 +116,10 @@ func (s *Service) EnsureDailyCheckin(ctx context.Context, userID int64) (justChe
 		return false, 0, nil
 	}
 
-	err = tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	err = s.store.inTransaction(ctx, func(ctx context.Context) error {
 		// 唯一日期记录负责去重，签到与奖励在同一事务提交。
-		res, err := tx.Executor(ctx, s.store.db).ExecContext(ctx,
-			"INSERT IGNORE INTO user_checkin (id,user_id,checkin_date,reward_coins) VALUES (?,?,?,1)",
-			s.ids.Next(), userID, date)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil || n == 0 {
+		inserted, err := s.store.insertCheckin(ctx, s.ids.Next(), userID, date)
+		if err != nil || !inserted {
 			return err
 		}
 		balance, err = s.users.ChangeCoins(ctx, userID, 1)
@@ -230,9 +222,7 @@ func (s *Service) ensureBitmap(ctx context.Context, userID int64, month time.Tim
 	if count > 0 {
 		return key, nil
 	}
-	var days []int
-	err = s.store.db.SelectContext(ctx, &days, `SELECT DAY(checkin_date) FROM user_checkin
-		WHERE user_id = ? AND checkin_date >= ? AND checkin_date < ?`,
+	days, err := s.store.checkinDays(ctx,
 		userID, month.Format("2006-01-02"), month.AddDate(0, 1, 0).Format("2006-01-02"))
 	if err != nil {
 		return "", err

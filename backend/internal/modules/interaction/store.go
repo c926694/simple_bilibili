@@ -19,6 +19,10 @@ type Store struct {
 
 func NewStore(db *sqlx.DB, cache *redis.Client) *Store { return &Store{db: db, redis: cache} }
 
+func (s *Store) inTransaction(ctx context.Context, run func(context.Context) error) error {
+	return tx.WithTx(ctx, s.db, run)
+}
+
 func (s *Store) interaction(ctx context.Context, userID, videoID int64) (interactionRow, error) {
 	var row interactionRow
 	err := sqlx.GetContext(ctx, tx.Executor(ctx, s.db), &row, "SELECT liked, coin_count FROM video_interaction WHERE user_id = ? AND video_id = ?", userID, videoID)

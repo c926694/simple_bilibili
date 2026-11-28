@@ -6,13 +6,13 @@ import (
 	"log/slog"
 	"time"
 
+	"simple_bilibili/backend/internal/infra/outbox"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/modules/user"
 	"simple_bilibili/backend/internal/modules/video"
 	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/errcode"
 	"simple_bilibili/backend/internal/pkg/snowflake"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 type Service struct {
@@ -20,13 +20,14 @@ type Service struct {
 	videos    *video.Service
 	store     *Store
 	publisher *rocketmq.Producer
+	outbox    *outbox.Store
 	ids       *snowflake.Generator
 	logger    *slog.Logger
 	wake      chan struct{}
 }
 
-func NewService(users *user.Service, videos *video.Service, store *Store, publisher *rocketmq.Producer, ids *snowflake.Generator, logger *slog.Logger) *Service {
-	return &Service{users: users, videos: videos, store: store, publisher: publisher, ids: ids, logger: logger, wake: make(chan struct{}, 1)}
+func NewService(users *user.Service, videos *video.Service, store *Store, publisher *rocketmq.Producer, ids *snowflake.Generator, logger *slog.Logger, socialOutbox *outbox.Store) *Service {
+	return &Service{users: users, videos: videos, store: store, publisher: publisher, ids: ids, logger: logger, wake: make(chan struct{}, 1), outbox: socialOutbox}
 }
 
 func (s *Service) List(ctx context.Context, bvid string, viewer int64, hot bool, p pagination) (rootList, error) {
@@ -148,7 +149,7 @@ func (s *Service) assemble(ctx context.Context, rows []row, up, viewer int64) (m
 
 func (s *Service) Create(ctx context.Context, bvid string, userID, parentID int64, content string) (Item, error) {
 	var item Item
-	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		video, err := s.videos.PublishedVideo(ctx, bvid)
 		if err != nil {
 			return err
@@ -222,7 +223,7 @@ func (s *Service) resolveParent(ctx context.Context, videoID, parentID int64) (r
 
 func (s *Service) Delete(ctx context.Context, id, userID int64) (int64, error) {
 	var count int64
-	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		target, err := s.store.active(ctx, id, false)
 		if err != nil {
 			return err
@@ -234,10 +235,26 @@ func (s *Service) Delete(ctx context.Context, id, userID int64) (int64, error) {
 		if target.UserID != userID && video.AuthorID != userID {
 			return errcode.Forbidden
 		}
+		if target.RootID != 0 {
+			if err := s.store.decrementReplies(ctx, target.RootID); err != nil {
+				return err
+			}
+		}
 		// 仅仍有效的评论计入删除统计。
-		count, err = s.store.markDeleted(ctx, target)
+		deleted, err := s.store.deleteComment(ctx, target.ID)
 		if err != nil {
 			return err
+		}
+		if !deleted {
+			return errcode.CommentNotFound
+		}
+		count = 1
+		if target.RootID == 0 {
+			replies, err := s.store.deleteReplies(ctx, target.ID)
+			count += replies
+			if err != nil {
+				return err
+			}
 		}
 		return s.store.saveDelta(ctx, s.ids.Next(), target.VideoID, -count)
 	})
@@ -249,7 +266,7 @@ func (s *Service) Delete(ctx context.Context, id, userID int64) (int64, error) {
 
 func (s *Service) React(ctx context.Context, id, userID int64, kind uint8) (reactionResponse, error) {
 	var result reactionResponse
-	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		// 先锁目标评论，串行计算赞踩状态与点赞计数。
 		target, err := s.store.active(ctx, id, true)
 		if err != nil {
@@ -279,7 +296,13 @@ func (s *Service) React(ctx context.Context, id, userID int64, kind uint8) (reac
 		if userID == video.AuthorID {
 			result.IsUPLiked = kind == 1
 		}
-		if err := s.store.setReaction(ctx, s.ids.Next(), userID, id, kind); err != nil {
+		reactionID := s.ids.Next()
+		if kind == 0 {
+			err = s.store.deleteReaction(ctx, userID, id)
+		} else {
+			err = s.store.upsertReaction(ctx, reactionID, userID, id, kind)
+		}
+		if err != nil {
 			return err
 		}
 		if err := s.store.setLikeState(ctx, id, result.LikeCount, result.IsUPLiked); err != nil {
@@ -295,14 +318,18 @@ func (s *Service) React(ctx context.Context, id, userID int64, kind uint8) (reac
 }
 
 func (s *Service) enqueueNotification(ctx context.Context, target row, sender, receiver int64, kind uint8, content string) error {
-	return mq.EnqueueNotification(ctx, tx.Executor(ctx, s.store.db), mq.NotificationEvent{
+	if sender == receiver {
+		return nil
+	}
+	event := mq.NotificationEvent{
 		ID: s.ids.Next(), ReceiverID: receiver, SenderID: sender,
 		NotifyType: kind, TargetType: 2, TargetID: &target.ID, Content: content, CreatedAt: time.Now().UTC(),
-	})
+	}
+	return s.outbox.Enqueue(ctx, event.ID, mq.NotificationTopic, event)
 }
 
 func (s *Service) Pin(ctx context.Context, id, userID int64, wanted bool) error {
-	return tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	return s.store.inTransaction(ctx, func(ctx context.Context) error {
 		target, err := s.store.active(ctx, id, false)
 		if err != nil {
 			return err
@@ -322,6 +349,11 @@ func (s *Service) Pin(ctx context.Context, id, userID int64, wanted bool) error 
 		if target.RootID != 0 {
 			return errcode.InvalidParams
 		}
-		return s.store.pin(ctx, video.ID, id, wanted)
+		if wanted {
+			if err := s.store.clearOtherPins(ctx, video.ID, id); err != nil {
+				return err
+			}
+		}
+		return s.store.setPinned(ctx, id, wanted)
 	})
 }

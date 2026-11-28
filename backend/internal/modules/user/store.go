@@ -46,25 +46,22 @@ func (s *Store) inTransaction(ctx context.Context, run func(context.Context) err
 	return tx.WithTx(ctx, s.db, run)
 }
 
-func (s *Store) checkRegistration(ctx context.Context, input registerInput) error {
+type registrationConflicts struct {
+	username bool
+	email    bool
+	phone    bool
+}
+
+func (s *Store) registrationConflicts(ctx context.Context, input registerInput) (registrationConflicts, error) {
 	const query = `SELECT EXISTS(SELECT 1 FROM user WHERE username = ?),
 		EXISTS(SELECT 1 FROM user WHERE email = ?),
 		EXISTS(SELECT 1 FROM user WHERE phone = ?)`
-	var usernameTaken, emailTaken, phoneTaken bool
-	err := s.db.QueryRowxContext(ctx, query, input.Username, input.Email, input.Phone).Scan(&usernameTaken, &emailTaken, &phoneTaken)
+	var result registrationConflicts
+	err := s.db.QueryRowxContext(ctx, query, input.Username, input.Email, input.Phone).Scan(&result.username, &result.email, &result.phone)
 	if err != nil {
-		return fmt.Errorf("检查注册信息唯一性: %w", err)
+		return registrationConflicts{}, fmt.Errorf("检查注册信息唯一性: %w", err)
 	}
-	switch {
-	case usernameTaken:
-		return errcode.UsernameExists
-	case emailTaken:
-		return errcode.EmailExists
-	case phoneTaken:
-		return errcode.PhoneExists
-	default:
-		return nil
-	}
+	return result, nil
 }
 
 func (s *Store) insert(ctx context.Context, a account) error {

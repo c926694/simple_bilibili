@@ -118,6 +118,10 @@ func (s *Service) DeleteHistory(ctx context.Context, userID int64, bvid string) 
 		videoID = published.ID
 	}
 	cutoff := time.Now().UTC().Truncate(time.Microsecond)
+	// 先记录删除截止时间，让批量消费者过滤已删除的进度。
+	if err := s.store.markHistoryCutoff(ctx, userID, videoID, cutoff); err != nil {
+		return err
+	}
 	return s.store.removeHistory(ctx, userID, videoID, cutoff)
 }
 

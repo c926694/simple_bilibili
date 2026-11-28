@@ -57,13 +57,10 @@ func (s *Service) Run(ctx context.Context, cfg config.RocketMQ, recorder *metric
 }
 
 func (s *Service) flushOutbox(ctx context.Context) error {
+	const batchSize = 100
 	for {
-		var rows []struct {
-			ID      int64
-			Topic   string
-			Payload []byte
-		}
-		if err := s.store.db.SelectContext(ctx, &rows, "SELECT id,topic,payload FROM social_outbox ORDER BY id LIMIT 100"); err != nil {
+		rows, err := s.outbox.Pending(ctx, batchSize)
+		if err != nil {
 			return err
 		}
 		for _, row := range rows {
@@ -80,11 +77,11 @@ func (s *Service) flushOutbox(ctx context.Context) error {
 					return err
 				}
 			}
-			if err := s.store.exec(ctx, "DELETE FROM social_outbox WHERE id = ?", row.ID); err != nil {
+			if err := s.outbox.Delete(ctx, row.ID); err != nil {
 				return err
 			}
 		}
-		if len(rows) < 100 {
+		if len(rows) < batchSize {
 			return nil
 		}
 	}
@@ -134,11 +131,10 @@ func (s *Service) fanout(ctx context.Context, id int64) error {
 		return nil
 	}
 	var cursor *position
+	const batchSize = 250
 	for {
-		where, args := seek(" WHERE followee_id = ?", "created_at", "id", []any{row.UserID}, cursor)
-		var follows []followRow
-		if err := s.store.db.SelectContext(ctx, &follows, "SELECT id, follower_id, created_at FROM user_follow"+
-			where+" ORDER BY created_at DESC, id DESC LIMIT 250", args...); err != nil {
+		follows, err := s.store.followerBatch(ctx, row.UserID, cursor, batchSize)
+		if err != nil {
 			return err
 		}
 		if len(follows) == 0 {
@@ -154,7 +150,7 @@ func (s *Service) fanout(ctx context.Context, id int64) error {
 		}
 		last := follows[len(follows)-1].position
 		cursor = &last
-		if len(follows) < 250 {
+		if len(follows) < batchSize {
 			return nil
 		}
 	}

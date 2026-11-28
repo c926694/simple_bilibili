@@ -7,6 +7,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"simple_bilibili/backend/internal/pkg/pagination"
 	"simple_bilibili/backend/internal/pkg/search"
 	"simple_bilibili/backend/internal/pkg/tx"
 )
@@ -151,39 +152,70 @@ func (s *Store) partsByVideoIDs(ctx context.Context, ids []int64) ([]part, error
 	return rows, err
 }
 
-func (s *Store) tagsByVideoIDs(ctx context.Context, videoIDs []int64) (map[int64][]string, error) {
-	var links []struct {
-		VideoID int64 `db:"video_id"`
-		TagID   int64 `db:"tag_id"`
+func (s *Store) partSummaries(ctx context.Context, ids []int64) ([]PartSummary, error) {
+	var rows []PartSummary
+	err := s.selectByIDs(ctx, &rows, "SELECT id, video_id, part_index, title, duration_sec FROM video_part WHERE id IN (?)", ids)
+	return rows, err
+}
+
+func (s *Store) notificationVideos(ctx context.Context, ids []int64) ([]NotificationVideo, error) {
+	var rows []NotificationVideo
+	err := s.selectByIDs(ctx, &rows, "SELECT id, bv_id, title, cover_url FROM video WHERE id IN (?)", ids)
+	return rows, err
+}
+
+type videoTagLink struct {
+	VideoID int64 `db:"video_id"`
+	TagID   int64 `db:"tag_id"`
+}
+
+type tagRow struct {
+	ID   int64
+	Name string
+}
+
+func (s *Store) tagLinks(ctx context.Context, videoIDs []int64) ([]videoTagLink, error) {
+	var links []videoTagLink
+	err := s.selectByIDs(ctx, &links, "SELECT video_id, tag_id FROM video_tag WHERE video_id IN (?) ORDER BY video_id, id", videoIDs)
+	return links, err
+}
+
+func (s *Store) tagsByIDs(ctx context.Context, ids []int64) ([]tagRow, error) {
+	var rows []tagRow
+	err := s.selectByIDs(ctx, &rows, "SELECT id, name FROM tag WHERE id IN (?)", ids)
+	return rows, err
+}
+
+func (s *Store) rankBatch(ctx context.Context, order string, position *pagination.VideoCursor) ([]statistic, error) {
+	var metric, index string
+	switch order {
+	case pagination.Play:
+		metric, index = "play_count", "idx_video_stat_play"
+	case pagination.Danmaku:
+		metric, index = "danmaku_count", "idx_video_stat_danmaku"
+	case pagination.Hot:
+		metric, index = "hot_score", "idx_video_stat_hot"
+	default:
+		return nil, fmt.Errorf("无效的视频统计排序 %q", order)
 	}
-	if err := s.selectByIDs(ctx, &links, "SELECT video_id, tag_id FROM video_tag WHERE video_id IN (?) ORDER BY video_id, id", videoIDs); err != nil {
-		return nil, err
-	}
-	var tagIDs []int64
-	for _, link := range links {
-		tagIDs = append(tagIDs, link.TagID)
-	}
-	var rows []struct {
-		ID   int64
-		Name string
-	}
-	if err := s.selectByIDs(ctx, &rows, "SELECT id, name FROM tag WHERE id IN (?)", tagIDs); err != nil {
-		return nil, err
-	}
-	names := make(map[int64]string, len(rows))
-	for _, row := range rows {
-		names[row.ID] = row.Name
-	}
-	result := make(map[int64][]string, len(videoIDs))
-	for _, id := range videoIDs {
-		result[id] = []string{}
-	}
-	for _, link := range links {
-		if name, exists := names[link.TagID]; exists {
-			result[link.VideoID] = append(result[link.VideoID], name)
+	query := "SELECT video_id, " + metric + " FROM video_stat FORCE INDEX (" + index + ")"
+	var args []any
+	if position != nil {
+		var value any
+		if order == pagination.Hot {
+			value = *position.Score
+		} else {
+			value = *position.Count
 		}
+		query += " WHERE (" + metric + " < ? OR (" + metric + " = ? AND video_id < ?))"
+		args = append(args, value, value, position.ID)
 	}
-	return result, nil
+	query += " ORDER BY " + metric + " DESC, video_id DESC LIMIT ?"
+	var rows []statistic
+	if err := sqlx.SelectContext(ctx, tx.Executor(ctx, s.db), &rows, query, append(args, rankBatchSize)...); err != nil {
+		return nil, fmt.Errorf("读取视频统计索引: %w", err)
+	}
+	return rows, nil
 }
 
 func (s *Store) selectByIDs(ctx context.Context, dst any, query string, ids []int64) error {

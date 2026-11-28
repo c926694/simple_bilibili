@@ -14,7 +14,6 @@ import (
 	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/mq"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 func (s *Service) RunPersistence(ctx context.Context, cfg config.RocketMQ, recorder *metrics.Recorder) error {
@@ -62,7 +61,7 @@ func (s *Service) persistBatch(ctx context.Context, batch []rocketmq.Message) er
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		for _, id := range ids {
 			items := groups[id]
 			sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })

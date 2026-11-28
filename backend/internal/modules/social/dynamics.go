@@ -7,19 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
-
-	"github.com/jmoiron/sqlx"
 
 	"simple_bilibili/backend/internal/modules/video"
 	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/errcode"
 	"simple_bilibili/backend/internal/pkg/media"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
-const dynamicColumns = "id, user_id, dynamic_type, video_id, COALESCE(content,'') AS content, image_urls, created_at"
 const cleanupTopic = "cleanup_images"
 
 type dynamicInput struct {
@@ -53,14 +48,14 @@ func (s *Service) CreateDynamic(ctx context.Context, owner int64, input dynamicI
 	}
 	row := dynamicRow{position: position{s.ids.Next(), time.Now().UTC().Truncate(time.Second)}, UserID: owner, Kind: 2, Content: input.Content, Images: payload}
 	// 配图转正完成后，动态、收件箱和待投递事件一起提交。
-	err = tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	err = s.store.inTransaction(ctx, func(ctx context.Context) error {
 		if err := s.store.insertDynamic(ctx, row); err != nil {
 			return err
 		}
 		if err := s.store.insertInbox(ctx, row, []int64{owner}); err != nil {
 			return err
 		}
-		return mq.EnqueueSocial(ctx, tx.Executor(ctx, s.store.db), s.ids.Next(), mq.DynamicFanoutTopic,
+		return s.outbox.Enqueue(ctx, s.ids.Next(), mq.DynamicFanoutTopic,
 			mq.DynamicFanoutEvent{DynamicID: row.ID, AuthorID: owner, PublishedAt: row.CreatedAt})
 	})
 	if err != nil {
@@ -79,7 +74,7 @@ func (s *Service) discardPromotedImages(ctx context.Context, urls []string, caus
 func (s *Service) DeleteDynamic(ctx context.Context, owner, id int64) error {
 	var urls []string
 	var cleanupID int64
-	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
+	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		row, err := s.store.dynamic(ctx, id)
 		if err != nil {
 			return err
@@ -87,18 +82,14 @@ func (s *Service) DeleteDynamic(ctx context.Context, owner, id int64) error {
 		if row.UserID != owner {
 			return errcode.Forbidden
 		}
-		result, err := tx.Executor(ctx, s.store.db).ExecContext(ctx, "DELETE FROM dynamic_post WHERE id = ?", id)
+		deleted, err := s.store.deleteDynamic(ctx, id)
 		if err != nil {
 			return err
 		}
-		deleted, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if deleted == 0 {
+		if !deleted {
 			return errcode.DynamicNotFound
 		}
-		if err := s.store.exec(ctx, "DELETE FROM dynamic_inbox WHERE dynamic_id = ?", id); err != nil {
+		if err := s.store.deleteInboxEntries(ctx, id); err != nil {
 			return err
 		}
 		if row.Kind == 2 && len(row.Images) > 0 {
@@ -107,7 +98,7 @@ func (s *Service) DeleteDynamic(ctx context.Context, owner, id int64) error {
 			}
 			if len(urls) > 0 {
 				cleanupID = s.ids.Next()
-				return mq.EnqueueSocial(ctx, tx.Executor(ctx, s.store.db), cleanupID, cleanupTopic, urls)
+				return s.outbox.Enqueue(ctx, cleanupID, cleanupTopic, urls)
 			}
 		}
 		return nil
@@ -121,7 +112,7 @@ func (s *Service) DeleteDynamic(ctx context.Context, owner, id int64) error {
 			s.notify()
 			return nil
 		}
-		return s.store.exec(ctx, "DELETE FROM social_outbox WHERE id = ?", cleanupID)
+		return s.outbox.Delete(ctx, cleanupID)
 	}
 	return nil
 }
@@ -134,33 +125,6 @@ func (s *Service) removeImages(ctx context.Context, urls []string) error {
 		}
 	}
 	return result
-}
-
-func (s *Store) insertDynamic(ctx context.Context, row dynamicRow) error {
-	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, `INSERT INTO dynamic_post (id,user_id,dynamic_type,video_id,content,image_urls,created_at)
- VALUES (?,?,?,?,?,?,?)`, row.ID, row.UserID, row.Kind, row.VideoID, row.Content, row.Images, row.CreatedAt)
-	return err
-}
-
-func (s *Store) dynamic(ctx context.Context, id int64) (dynamicRow, error) {
-	var row dynamicRow
-	err := sqlx.GetContext(ctx, tx.Executor(ctx, s.db), &row, "SELECT "+dynamicColumns+" FROM dynamic_post WHERE id = ?", id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return row, errcode.DynamicNotFound
-	}
-	return row, err
-}
-
-func (s *Store) insertInbox(ctx context.Context, row dynamicRow, receivers []int64) error {
-	if len(receivers) == 0 {
-		return nil
-	}
-	query := "INSERT IGNORE INTO dynamic_inbox (receiver_id,dynamic_id,published_at) VALUES " + strings.TrimSuffix(strings.Repeat("(?,?,?),", len(receivers)), ",")
-	args := make([]any, 0, len(receivers)*3)
-	for _, id := range receivers {
-		args = append(args, id, row.ID, row.CreatedAt)
-	}
-	return s.exec(ctx, query, args...)
 }
 
 func (s *Service) dynamicItems(ctx context.Context, rows []dynamicRow) ([]DynamicItem, error) {
@@ -247,49 +211,34 @@ func (s *Service) visible(ctx context.Context, p cursorPage, load func(*position
 	return result, nil
 }
 
-func (s *Store) postBatch(ctx context.Context, authors []int64, kind uint8, after *position) ([]candidate, error) {
-	if len(authors) == 0 {
-		return nil, nil
-	}
-	where, args := seek(" WHERE user_id IN (?)", "created_at", "id", []any{authors}, after)
-	if kind != 0 {
-		where += " AND dynamic_type = ?"
-		args = append(args, kind)
-	}
-	query, args, err := sqlx.In("SELECT "+dynamicColumns+" FROM dynamic_post FORCE INDEX (idx_dynamic_post_user_time)"+
-		where+" ORDER BY created_at DESC, id DESC LIMIT 64", args...)
+func (s *Service) postCandidates(ctx context.Context, authors []int64, kind uint8, after *position) ([]candidate, error) {
+	rows, err := s.store.postBatch(ctx, authors, kind, after)
 	if err != nil {
 		return nil, err
 	}
-	var rows []dynamicRow
-	if err := s.db.SelectContext(ctx, &rows, s.db.Rebind(query), args...); err != nil {
-		return nil, err
-	}
 	result := make([]candidate, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, candidate{row.position, &row})
+	for i := range rows {
+		result = append(result, candidate{rows[i].position, &rows[i]})
 	}
 	return result, nil
 }
 
-func (s *Store) inboxBatch(ctx context.Context, viewer int64, after *position) ([]candidate, error) {
-	where, args := seek(" WHERE receiver_id = ?", "published_at", "dynamic_id", []any{viewer}, after)
-	var entries []position
-	if err := s.db.SelectContext(ctx, &entries, "SELECT dynamic_id AS id, published_at AS created_at FROM dynamic_inbox"+
-		where+" ORDER BY published_at DESC, dynamic_id DESC LIMIT 64", args...); err != nil {
+func (s *Service) inboxCandidates(ctx context.Context, viewer int64, after *position) ([]candidate, error) {
+	entries, err := s.store.inboxBatch(ctx, viewer, after)
+	if err != nil {
 		return nil, err
 	}
 	ids := make([]int64, 0, len(entries))
 	for _, entry := range entries {
 		ids = append(ids, entry.ID)
 	}
-	var rows []dynamicRow
-	if err := s.byIDs(ctx, &rows, "SELECT "+dynamicColumns+" FROM dynamic_post WHERE id IN (?)", ids); err != nil {
+	rows, err := s.store.dynamicsByIDs(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	lookup := make(map[int64]*dynamicRow, len(rows))
-	for _, row := range rows {
-		lookup[row.ID] = &row
+	for i := range rows {
+		lookup[rows[i].ID] = &rows[i]
 	}
 	result := make([]candidate, 0, len(entries))
 	for _, entry := range entries {
@@ -319,7 +268,7 @@ func (s *Service) Feed(ctx context.Context, viewer, author int64, kind uint8, p 
 		}
 	}
 	// 收件箱只保留现在仍关注的作者；同时读取达到阈值的作者的原始动态。
-	inbox, err := s.visible(ctx, p, func(after *position) ([]candidate, error) { return s.store.inboxBatch(ctx, viewer, after) }, func(row dynamicRow) bool {
+	inbox, err := s.visible(ctx, p, func(after *position) ([]candidate, error) { return s.inboxCandidates(ctx, viewer, after) }, func(row dynamicRow) bool {
 		_, follows := accounts[row.UserID]
 		return (row.UserID == viewer || follows) && (author == 0 || author == row.UserID) && (kind == 0 || kind == row.Kind)
 	})
@@ -332,7 +281,7 @@ func (s *Service) Feed(ctx context.Context, viewer, author int64, kind uint8, p 
 	}
 	for i := 0; i < len(large); i += 500 {
 		chunk := large[i:min(i+500, len(large))]
-		stream, err := s.visible(ctx, p, func(after *position) ([]candidate, error) { return s.store.postBatch(ctx, chunk, kind, after) }, func(dynamicRow) bool { return true })
+		stream, err := s.visible(ctx, p, func(after *position) ([]candidate, error) { return s.postCandidates(ctx, chunk, kind, after) }, func(dynamicRow) bool { return true })
 		if err != nil {
 			return pageResult[DynamicItem]{}, err
 		}
@@ -357,7 +306,7 @@ func (s *Service) UserDynamics(ctx context.Context, owner int64, kind uint8, p c
 	if _, err := s.users.SocialAccount(ctx, owner); err != nil {
 		return pageResult[DynamicItem]{}, err
 	}
-	items, err := s.visible(ctx, p, func(after *position) ([]candidate, error) { return s.store.postBatch(ctx, []int64{owner}, kind, after) }, func(dynamicRow) bool { return true })
+	items, err := s.visible(ctx, p, func(after *position) ([]candidate, error) { return s.postCandidates(ctx, []int64{owner}, kind, after) }, func(dynamicRow) bool { return true })
 	if err != nil {
 		return pageResult[DynamicItem]{}, err
 	}
@@ -371,13 +320,15 @@ func (s *Service) UserDynamics(ctx context.Context, owner int64, kind uint8, p c
 func (s *Service) countVisiblePosts(ctx context.Context, owner int64, kind uint8) (int64, error) {
 	var total int64
 	if kind != 1 {
-		if err := s.store.db.GetContext(ctx, &total, "SELECT COUNT(*) FROM dynamic_post WHERE user_id = ? AND dynamic_type = 2", owner); err != nil {
+		var err error
+		total, err = s.store.countTextPosts(ctx, owner)
+		if err != nil {
 			return 0, err
 		}
 	}
 	if kind != 2 {
-		var ids []int64
-		if err := s.store.db.SelectContext(ctx, &ids, "SELECT video_id FROM dynamic_post WHERE user_id = ? AND dynamic_type = 1 AND video_id IS NOT NULL", owner); err != nil {
+		ids, err := s.store.postedVideoIDs(ctx, owner)
+		if err != nil {
 			return 0, err
 		}
 		for i := 0; i < len(ids); i += 500 {
@@ -404,19 +355,14 @@ func dynamicPage(p cursorPage, items []DynamicItem, total *int64) pageResult[Dyn
 
 func (s *Service) ensureVideoDynamic(ctx context.Context, event mq.DynamicFanoutEvent) (int64, error) {
 	var id int64
-	err := tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
-		conn := tx.Executor(ctx, s.store.db)
+	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		// 永久保留首次发布记录，用户删除投稿动态后，重投不会重新创建。
-		res, err := conn.ExecContext(ctx, "INSERT IGNORE INTO social_video_publication (video_id) VALUES (?)", event.VideoID)
+		inserted, err := s.store.recordVideoPublication(ctx, event.VideoID)
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			err := sqlx.GetContext(ctx, conn, &id, "SELECT id FROM dynamic_post WHERE video_id = ?", event.VideoID)
+		if !inserted {
+			id, err = s.store.dynamicIDByVideo(ctx, event.VideoID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}

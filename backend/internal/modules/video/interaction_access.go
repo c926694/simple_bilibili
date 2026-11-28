@@ -162,9 +162,8 @@ func (s *Service) cacheSummaries(ctx context.Context, items []Summary) {
 func (s *Service) PartSummariesByIDs(ctx context.Context, ids []int64) (map[int64]PartSummary, error) {
 	result := make(map[int64]PartSummary, len(ids))
 	for start := 0; start < len(ids); start += 500 {
-		var rows []PartSummary
-		if err := s.store.selectByIDs(ctx, &rows, "SELECT id, video_id, part_index, title, duration_sec FROM video_part WHERE id IN (?)",
-			ids[start:min(start+500, len(ids))]); err != nil {
+		rows, err := s.store.partSummaries(ctx, ids[start:min(start+500, len(ids))])
+		if err != nil {
 			return nil, err
 		}
 		for _, part := range rows {

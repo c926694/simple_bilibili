@@ -18,6 +18,28 @@ type Store struct{ db *sqlx.DB }
 
 func NewStore(db *sqlx.DB) *Store { return &Store{db: db} }
 
+func (s *Store) inTransaction(ctx context.Context, run func(context.Context) error) error {
+	return tx.WithTx(ctx, s.db, run)
+}
+
+type commentVideo struct {
+	ID      int64
+	VideoID int64 `db:"video_id"`
+}
+
+func (s *Store) commentVideos(ctx context.Context, ids []int64) ([]commentVideo, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	query, args, err := sqlx.In("SELECT id, video_id FROM comment WHERE id IN (?)", ids)
+	if err != nil {
+		return nil, err
+	}
+	var rows []commentVideo
+	err = sqlx.SelectContext(ctx, tx.Executor(ctx, s.db), &rows, s.db.Rebind(query), args...)
+	return rows, err
+}
+
 func (s *Store) active(ctx context.Context, id int64, lock bool) (row, error) {
 	query := "SELECT " + columns + " FROM comment WHERE id = ? AND status = 1"
 	if lock {
@@ -115,33 +137,25 @@ func (s *Store) countNewReply(ctx context.Context, id int64) error {
 	return err
 }
 
-func (s *Store) markDeleted(ctx context.Context, r row) (int64, error) {
-	if r.RootID != 0 {
-		if err := s.exec(ctx, "UPDATE comment SET reply_count = GREATEST(reply_count - 1, 0) WHERE id = ? AND status = 1", r.RootID); err != nil {
-			return 0, err
-		}
-	}
-	conn := tx.Executor(ctx, s.db)
-	result, err := conn.ExecContext(ctx, "UPDATE comment SET status = 2, is_pinned = 0 WHERE id = ? AND status = 1", r.ID)
+func (s *Store) decrementReplies(ctx context.Context, rootID int64) error {
+	return s.exec(ctx, "UPDATE comment SET reply_count = GREATEST(reply_count - 1, 0) WHERE id = ? AND status = 1", rootID)
+}
+
+func (s *Store) deleteComment(ctx context.Context, id int64) (bool, error) {
+	result, err := tx.Executor(ctx, s.db).ExecContext(ctx, "UPDATE comment SET status = 2, is_pinned = 0 WHERE id = ? AND status = 1", id)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Store) deleteReplies(ctx context.Context, rootID int64) (int64, error) {
+	result, err := tx.Executor(ctx, s.db).ExecContext(ctx, "UPDATE comment SET status = 2, is_pinned = 0 WHERE root_id = ? AND status = 1", rootID)
 	if err != nil {
 		return 0, err
 	}
-	if n == 0 {
-		return 0, errcode.CommentNotFound
-	}
-	if r.RootID != 0 {
-		return 1, nil
-	}
-	result, err = conn.ExecContext(ctx, "UPDATE comment SET status = 2, is_pinned = 0 WHERE root_id = ? AND status = 1", r.ID)
-	if err != nil {
-		return 0, err
-	}
-	n, err = result.RowsAffected()
-	return n + 1, err
+	return result.RowsAffected()
 }
 
 func (s *Store) reaction(ctx context.Context, userID, commentID int64) (uint8, error) {
@@ -153,10 +167,11 @@ func (s *Store) reaction(ctx context.Context, userID, commentID int64) (uint8, e
 	return kind, err
 }
 
-func (s *Store) setReaction(ctx context.Context, id, userID, commentID int64, kind uint8) error {
-	if kind == 0 {
-		return s.exec(ctx, "DELETE FROM comment_reaction WHERE comment_id = ? AND user_id = ?", commentID, userID)
-	}
+func (s *Store) deleteReaction(ctx context.Context, userID, commentID int64) error {
+	return s.exec(ctx, "DELETE FROM comment_reaction WHERE comment_id = ? AND user_id = ?", commentID, userID)
+}
+
+func (s *Store) upsertReaction(ctx context.Context, id, userID, commentID int64, kind uint8) error {
 	return s.exec(ctx, `INSERT INTO comment_reaction (id,comment_id,user_id,reaction_type) VALUES (?,?,?,?) AS incoming
 		ON DUPLICATE KEY UPDATE reaction_type = incoming.reaction_type`, id, commentID, userID, kind)
 }
@@ -165,12 +180,11 @@ func (s *Store) setLikeState(ctx context.Context, id int64, likes int, upLiked b
 	return s.exec(ctx, "UPDATE comment SET like_count = ?, is_up_liked = ? WHERE id = ?", likes, upLiked, id)
 }
 
-func (s *Store) pin(ctx context.Context, videoID, id int64, wanted bool) error {
-	if wanted {
-		if err := s.exec(ctx, "UPDATE comment SET is_pinned = 0 WHERE video_id = ? AND root_id = 0 AND status = 1 AND is_pinned = 1 AND id <> ?", videoID, id); err != nil {
-			return err
-		}
-	}
+func (s *Store) clearOtherPins(ctx context.Context, videoID, id int64) error {
+	return s.exec(ctx, "UPDATE comment SET is_pinned = 0 WHERE video_id = ? AND root_id = 0 AND status = 1 AND is_pinned = 1 AND id <> ?", videoID, id)
+}
+
+func (s *Store) setPinned(ctx context.Context, id int64, wanted bool) error {
 	return s.exec(ctx, "UPDATE comment SET is_pinned = ? WHERE id = ?", wanted, id)
 }
 

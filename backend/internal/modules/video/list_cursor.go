@@ -3,14 +3,10 @@ package video
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"math"
 	"sort"
 
-	"github.com/jmoiron/sqlx"
-
 	"simple_bilibili/backend/internal/pkg/pagination"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 // 已发布的旧记录若缺少发布时间，按 MySQL 降序规则放在有时间的记录之后。
@@ -163,36 +159,4 @@ func statCursor(order, scope string, id int64, stat statistic) pagination.VideoC
 		cursor.Score = &stat.HotScore
 	}
 	return cursor
-}
-
-func (s *Store) rankBatch(ctx context.Context, order string, position *pagination.VideoCursor) ([]statistic, error) {
-	var metric, index string
-	switch order {
-	case pagination.Play:
-		metric, index = "play_count", "idx_video_stat_play"
-	case pagination.Danmaku:
-		metric, index = "danmaku_count", "idx_video_stat_danmaku"
-	case pagination.Hot:
-		metric, index = "hot_score", "idx_video_stat_hot"
-	default:
-		return nil, fmt.Errorf("无效的视频统计排序 %q", order)
-	}
-	query := "SELECT video_id, " + metric + " FROM video_stat FORCE INDEX (" + index + ")"
-	var args []any
-	if position != nil {
-		var value any
-		if order == pagination.Hot {
-			value = *position.Score
-		} else {
-			value = *position.Count
-		}
-		query += " WHERE (" + metric + " < ? OR (" + metric + " = ? AND video_id < ?))"
-		args = append(args, value, value, position.ID)
-	}
-	query += " ORDER BY " + metric + " DESC, video_id DESC LIMIT ?"
-	var rows []statistic
-	if err := sqlx.SelectContext(ctx, tx.Executor(ctx, s.db), &rows, query, append(args, rankBatchSize)...); err != nil {
-		return nil, fmt.Errorf("读取视频统计索引: %w", err)
-	}
-	return rows, nil
 }

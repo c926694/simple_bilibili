@@ -175,7 +175,7 @@ func (s *Service) buildItems(ctx context.Context, rows []video, withParts bool) 
 		for _, p := range parts {
 			partMap[p.VideoID] = append(partMap[p.VideoID], p)
 		}
-		tags, err = s.store.tagsByVideoIDs(ctx, ids)
+		tags, err = s.tagsByVideoIDs(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
@@ -274,6 +274,36 @@ func (s *Service) publicDetail(ctx context.Context, code string) (*videoDetail, 
 	return detail, nil
 }
 
+func (s *Service) tagsByVideoIDs(ctx context.Context, videoIDs []int64) (map[int64][]string, error) {
+	// 保留视频标签的关联顺序，缺少标签的视频返回空列表。
+	links, err := s.store.tagLinks(ctx, videoIDs)
+	if err != nil {
+		return nil, err
+	}
+	tagIDs := make([]int64, 0, len(links))
+	for _, link := range links {
+		tagIDs = append(tagIDs, link.TagID)
+	}
+	rows, err := s.store.tagsByIDs(ctx, tagIDs)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[int64]string, len(rows))
+	for _, row := range rows {
+		names[row.ID] = row.Name
+	}
+	result := make(map[int64][]string, len(videoIDs))
+	for _, id := range videoIDs {
+		result[id] = []string{}
+	}
+	for _, link := range links {
+		if name, exists := names[link.TagID]; exists {
+			result[link.VideoID] = append(result[link.VideoID], name)
+		}
+	}
+	return result, nil
+}
+
 func (s *Service) buildDetail(ctx context.Context, row video) (videoDetail, error) {
 	// 详情沿用列表的作者与统计组装，并额外读取标签和选集。
 	items, err := s.buildItems(ctx, []video{row}, false)
@@ -284,7 +314,7 @@ func (s *Service) buildDetail(ctx context.Context, row video) (videoDetail, erro
 	if err != nil {
 		return videoDetail{}, err
 	}
-	tags, err := s.store.tagsByVideoIDs(ctx, []int64{row.ID})
+	tags, err := s.tagsByVideoIDs(ctx, []int64{row.ID})
 	if err != nil {
 		return videoDetail{}, err
 	}

@@ -179,29 +179,30 @@ func (s *Store) writeScores(ctx context.Context, scores []rankedVideo) error {
 	return err
 }
 
-func (s *Store) recordBehaviors(ctx context.Context, batch []mq.UserBehaviorEvent) ([]mq.UserBehaviorEvent, error) {
+func (s *Store) inTransaction(ctx context.Context, run func(context.Context) error) error {
+	return tx.WithTx(ctx, s.db, run)
+}
+
+func (s *Store) insertBehaviors(ctx context.Context, batch []mq.UserBehaviorEvent) ([]mq.UserBehaviorEvent, error) {
 	added := make([]mq.UserBehaviorEvent, 0, len(batch))
-	err := tx.WithTx(ctx, s.db, func(ctx context.Context) error {
-		conn := tx.Executor(ctx, s.db)
-		for _, event := range batch {
-			// MySQL 的批量受影响行数无法指出哪些行为重复，逐条读取结果后统一提交。
-			result, err := conn.ExecContext(ctx, `INSERT IGNORE INTO user_video_behavior
-				(id, user_id, video_id, behavior_type, weight, created_at) VALUES (?,?,?,?,?,?)`,
-				event.ID, event.UserID, event.VideoID, event.BehaviorType, event.Weight, event.CreatedAt)
-			if err != nil {
-				return err
-			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n == 1 {
-				added = append(added, event)
-			}
+	conn := tx.Executor(ctx, s.db)
+	for _, event := range batch {
+		// MySQL 的批量受影响行数无法指出哪些行为重复，需要逐条读取结果。
+		result, err := conn.ExecContext(ctx, `INSERT IGNORE INTO user_video_behavior
+			(id, user_id, video_id, behavior_type, weight, created_at) VALUES (?,?,?,?,?,?)`,
+			event.ID, event.UserID, event.VideoID, event.BehaviorType, event.Weight, event.CreatedAt)
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	})
-	return added, err
+		n, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n == 1 {
+			added = append(added, event)
+		}
+	}
+	return added, nil
 }
 
 func (s *Store) banners(ctx context.Context) ([]Banner, error) {

@@ -6,13 +6,13 @@ import (
 	"log/slog"
 	"time"
 
+	"simple_bilibili/backend/internal/infra/outbox"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/modules/user"
 	"simple_bilibili/backend/internal/modules/video"
 	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/errcode"
 	"simple_bilibili/backend/internal/pkg/snowflake"
-	"simple_bilibili/backend/internal/pkg/tx"
 )
 
 type Service struct {
@@ -20,6 +20,7 @@ type Service struct {
 	videos        *video.Service
 	store         *Store
 	publisher     *rocketmq.Producer
+	outbox        *outbox.Store
 	behavior      *mq.BehaviorPublisher
 	ids           *snowflake.Generator
 	logger        *slog.Logger
@@ -27,12 +28,12 @@ type Service struct {
 	dailyCheckins dailyCheckins
 }
 
-func NewService(users *user.Service, videos *video.Service, store *Store, publisher *rocketmq.Producer, behavior *mq.BehaviorPublisher, ids *snowflake.Generator, logger *slog.Logger) *Service {
-	return &Service{users: users, videos: videos, store: store, publisher: publisher, behavior: behavior, ids: ids, logger: logger, wake: make(chan struct{}, 1)}
+func NewService(users *user.Service, videos *video.Service, store *Store, publisher *rocketmq.Producer, behavior *mq.BehaviorPublisher, ids *snowflake.Generator, logger *slog.Logger, socialOutbox *outbox.Store) *Service {
+	return &Service{users: users, videos: videos, store: store, publisher: publisher, behavior: behavior, ids: ids, logger: logger, wake: make(chan struct{}, 1), outbox: socialOutbox}
 }
 
 func (s *Service) writeInteraction(ctx context.Context, run func(context.Context) error) error {
-	err := tx.WithTx(ctx, s.store.db, run)
+	err := s.store.inTransaction(ctx, run)
 	if err == nil {
 		s.wakeOutbox()
 	}
@@ -236,10 +237,14 @@ func (s *Service) Triple(ctx context.Context, userID int64, bvid, request string
 }
 
 func (s *Service) enqueueVideoLike(ctx context.Context, sender int64, target video.PublishedVideo) error {
-	return mq.EnqueueNotification(ctx, tx.Executor(ctx, s.store.db), mq.NotificationEvent{
+	if sender == target.AuthorID {
+		return nil
+	}
+	event := mq.NotificationEvent{
 		ID: s.ids.Next(), ReceiverID: target.AuthorID, SenderID: sender,
 		NotifyType: 2, TargetType: 1, TargetID: &target.ID, Content: "赞了你的视频", CreatedAt: time.Now().UTC(),
-	})
+	}
+	return s.outbox.Enqueue(ctx, event.ID, mq.NotificationTopic, event)
 }
 
 func (s *Service) coinForTriple(ctx context.Context, userID int64, published video.PublishedVideo, request string, row *interactionRow, result *tripleResponse) error {
