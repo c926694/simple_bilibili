@@ -16,6 +16,7 @@ import (
 	"github.com/apache/rocketmq-client-go/v2/rlog"
 
 	"simple_bilibili/backend/internal/config"
+	"simple_bilibili/backend/internal/infra/metrics"
 )
 
 type MessageModel = consumer.MessageModel
@@ -33,6 +34,8 @@ type PushHandler func(ctx context.Context, msg Message) error
 
 type PushConsumer struct {
 	client        rocketmq.PushConsumer
+	group         string
+	metrics       *metrics.Recorder
 	handleTimeout time.Duration
 	mu            sync.Mutex
 	started       bool
@@ -45,6 +48,7 @@ type pushSettings struct {
 	handleTimeout time.Duration
 	messageModel  MessageModel
 	fromWhere     ConsumeFromWhere
+	metrics       *metrics.Recorder
 }
 
 type PushOption func(*pushSettings)
@@ -63,6 +67,10 @@ func WithMessageModel(model MessageModel) PushOption {
 
 func WithConsumeFromWhere(from ConsumeFromWhere) PushOption {
 	return func(settings *pushSettings) { settings.fromWhere = from }
+}
+
+func WithPushMetrics(recorder *metrics.Recorder) PushOption {
+	return func(settings *pushSettings) { settings.metrics = recorder }
 }
 
 func NewPushConsumer(ctx context.Context, cfg config.RocketMQ, groupName string, opts ...PushOption) (*PushConsumer, error) {
@@ -98,7 +106,7 @@ func NewPushConsumer(ctx context.Context, cfg config.RocketMQ, groupName string,
 	if err != nil {
 		return nil, fmt.Errorf("初始化 RocketMQ 推消费者: %w", err)
 	}
-	return &PushConsumer{client: client, handleTimeout: settings.handleTimeout}, nil
+	return &PushConsumer{client: client, group: groupName, metrics: settings.metrics, handleTimeout: settings.handleTimeout}, nil
 }
 
 func (c *PushConsumer) Subscribe(topic, tagExpr string, handler PushHandler) error {
@@ -114,7 +122,10 @@ func (c *PushConsumer) Subscribe(topic, tagExpr string, handler PushHandler) err
 	err := c.client.Subscribe(topic, selector, func(ctx context.Context, messages ...*primitive.MessageExt) (consumer.ConsumeResult, error) {
 		for _, message := range messages {
 			msg := fromSDK(message)
-			if err := c.handle(ctx, handler, msg); err != nil {
+			start := time.Now()
+			err := c.handle(ctx, handler, msg)
+			c.metrics.RecordMQConsume(topic, c.group, 1, time.Since(start), err)
+			if err != nil {
 				rlog.Warning("处理 RocketMQ 推消息失败", map[string]any{"msg_id": msg.MsgID, "topic": msg.Topic, "error": err.Error()})
 				if !IsPermanentError(err) {
 					return consumer.ConsumeRetryLater, nil

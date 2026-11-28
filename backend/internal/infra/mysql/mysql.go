@@ -18,7 +18,15 @@ func Connect(ctx context.Context, cfg config.MySQL) (*sqlx.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("连接 MySQL %s/%s: %w", cfg.Addr, cfg.Database, err)
 	}
+	configurePool(db, cfg)
 	return db, nil
+}
+
+func configurePool(db *sqlx.DB, cfg config.MySQL) {
+	db.SetMaxOpenConns(cfg.MaxOpenConns)
+	db.SetMaxIdleConns(min(cfg.MaxIdleConns, cfg.MaxOpenConns))
+	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
 }
 
 func connectionConfig(cfg config.MySQL) *mysql.Config {

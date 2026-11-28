@@ -13,6 +13,10 @@ mysql:
   password: local_mysql_password
   database: simple_bilibili
   connect_timeout: 5s        # MySQL 连接与启动探测的时限
+  max_open_conns: 60         # 连接池允许打开的最大连接数
+  max_idle_conns: 60         # 连接池保留的最大空闲连接数
+  conn_max_lifetime: 15m    # 单个连接的最长使用时间
+  conn_max_idle_time: 5m    # 单个连接的最长空闲时间
 
 redis:
   addr: "127.0.0.1:6379"     # Redis 主机与端口

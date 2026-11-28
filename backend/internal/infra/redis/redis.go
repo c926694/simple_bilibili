@@ -14,6 +14,7 @@ import (
 func Connect(ctx context.Context, cfg config.Redis) (*redis.Client, error) {
 	client := redis.NewClient(&redis.Options{
 		Addr: cfg.Addr, Username: cfg.Username, Password: cfg.Password, DB: cfg.DB,
+		PoolSize: 64, MinIdleConns: 16, ConnMaxIdleTime: 5 * time.Minute,
 	})
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

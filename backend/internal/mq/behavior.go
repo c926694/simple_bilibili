@@ -48,18 +48,23 @@ type BehaviorPublisher struct {
 	producer *rocketmq.Producer
 	ids      *snowflake.Generator
 	logger   *slog.Logger
-	queue    chan UserBehaviorEvent
+	queue    chan behaviorDelivery
+}
+
+type behaviorDelivery struct {
+	event   UserBehaviorEvent
+	traceID string
 }
 
 func NewBehaviorPublisher(producer *rocketmq.Producer, ids *snowflake.Generator, logger *slog.Logger) *BehaviorPublisher {
-	return &BehaviorPublisher{producer: producer, ids: ids, logger: logger, queue: make(chan UserBehaviorEvent, 4096)}
+	return &BehaviorPublisher{producer: producer, ids: ids, logger: logger, queue: make(chan behaviorDelivery, 4096)}
 }
 
 func (p *BehaviorPublisher) Report(ctx context.Context, userID, videoID int64, kind uint8) {
 	event := UserBehaviorEvent{ID: p.ids.Next(), UserID: userID, VideoID: videoID,
 		BehaviorType: kind, Weight: BehaviorWeight(kind), CreatedAt: time.Now().UTC()}
 	select {
-	case p.queue <- event:
+	case p.queue <- behaviorDelivery{event, rocketmq.TraceIDFromContext(ctx)}:
 	default:
 		p.logger.WarnContext(ctx, "推荐行为发送队列已满", "id", event.ID, "video_id", videoID, "behavior_type", kind)
 	}
@@ -89,7 +94,9 @@ func (p *BehaviorPublisher) Run(ctx context.Context) {
 	}
 }
 
-func (p *BehaviorPublisher) send(ctx context.Context, event UserBehaviorEvent) {
+func (p *BehaviorPublisher) send(ctx context.Context, delivery behaviorDelivery) {
+	ctx = rocketmq.WithTraceID(ctx, delivery.traceID)
+	event := delivery.event
 	send, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if _, err := p.producer.PublishJSON(send, UserBehaviorTopic, event, rocketmq.WithKeys(strconv.FormatInt(event.ID, 10))); err != nil {

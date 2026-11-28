@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"simple_bilibili/backend/internal/infra/sensitive"
 	"simple_bilibili/backend/internal/middleware"
 	"simple_bilibili/backend/internal/pkg/errcode"
 	"simple_bilibili/backend/internal/pkg/response"
@@ -124,6 +125,7 @@ func (h *Handler) createDynamic(c *gin.Context) {
 		}
 		seen[value] = true
 	}
+	input.Content = sensitive.Mask(input.Content)
 	data, err := h.service.CreateDynamic(c.Request.Context(), viewer(c), input)
 	h.respond(c, data, err)
 }

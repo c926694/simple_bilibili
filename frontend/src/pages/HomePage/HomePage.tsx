@@ -54,8 +54,20 @@ function appendUniqueVideos(prev: VideoSummary[], incoming: VideoSummary[]): Vid
   return merged
 }
 
-function isExternalUrl(href: string): boolean {
-  return /^https?:\/\//i.test(href)
+function sanitizeBannerHref(raw: string): { href: string; external: boolean } {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return { href: trimmed, external: false }
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return { href: parsed.toString(), external: true }
+    }
+  } catch {
+    // 非法 URL 统一回退到首页，避免注入非常规协议链接。
+  }
+  return { href: '/', external: false }
 }
 
 function renderSideIcon(icon: SideChannelItem['icon']) {
@@ -158,13 +170,13 @@ export function HomePage() {
   const carouselSlides = useMemo<CarouselSlide[]>(() => {
     if (banners.length > 0) {
       return banners.map((item) => {
-        const href = item.link_url || '/'
+        const target = sanitizeBannerHref(item.link_url || '/')
         return {
           id: `banner-${item.id}`,
           title: item.title,
           imageUrl: item.image_url,
-          href,
-          external: isExternalUrl(href),
+          href: target.href,
+          external: target.external,
         }
       })
     }

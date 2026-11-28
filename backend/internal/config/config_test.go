@@ -20,6 +20,10 @@ func TestLoadExample(t *testing.T) {
 	if cfg.MySQL.Database != "simple_bilibili" || cfg.MySQL.ConnectTimeout != 5*time.Second {
 		t.Errorf("MySQL 数据库和连接时限: %q/%v", cfg.MySQL.Database, cfg.MySQL.ConnectTimeout)
 	}
+	if cfg.MySQL.MaxOpenConns != 60 || cfg.MySQL.MaxIdleConns != 60 ||
+		cfg.MySQL.ConnMaxLifetime != 15*time.Minute || cfg.MySQL.ConnMaxIdleTime != 5*time.Minute {
+		t.Error("MySQL 连接池默认值与示例配置不符")
+	}
 	if cfg.Redis.Addr != "127.0.0.1:6379" || cfg.Redis.DB != 0 {
 		t.Errorf("Redis 地址和数据库编号: %q/%d", cfg.Redis.Addr, cfg.Redis.DB)
 	}
@@ -46,6 +50,10 @@ func TestLoadExample(t *testing.T) {
 func TestLoadEnvironmentOverrides(t *testing.T) {
 	t.Setenv("BILIBILI_APP_HTTP_ADDR", ":9001")
 	t.Setenv("BILIBILI_MYSQL_PASSWORD", "")
+	t.Setenv("BILIBILI_MYSQL_MAX_OPEN_CONNS", "32")
+	t.Setenv("BILIBILI_MYSQL_MAX_IDLE_CONNS", "24")
+	t.Setenv("BILIBILI_MYSQL_CONN_MAX_LIFETIME", "7m")
+	t.Setenv("BILIBILI_MYSQL_CONN_MAX_IDLE_TIME", "90s")
 	t.Setenv("BILIBILI_REDIS_DB", "2")
 	t.Setenv("BILIBILI_MINIO_SECURE", "true")
 	t.Setenv("BILIBILI_MINIO_PUBLIC_ENDPOINT", "uploads.example.test:443")
@@ -62,6 +70,10 @@ func TestLoadEnvironmentOverrides(t *testing.T) {
 	if cfg.App.HTTPAddr != ":9001" || cfg.MySQL.Password != "" || cfg.Redis.DB != 2 || !cfg.MinIO.Secure {
 		t.Error("app、mysql、redis 或 minio 环境变量覆盖失败")
 	}
+	if cfg.MySQL.MaxOpenConns != 32 || cfg.MySQL.MaxIdleConns != 24 ||
+		cfg.MySQL.ConnMaxLifetime != 7*time.Minute || cfg.MySQL.ConnMaxIdleTime != 90*time.Second {
+		t.Error("MySQL 连接池环境变量覆盖失败")
+	}
 	if cfg.MinIO.PublicEndpoint != "uploads.example.test:443" || !cfg.MinIO.PublicSecure {
 		t.Error("MinIO 浏览器地址或 HTTPS 开关覆盖失败")
 	}
@@ -76,6 +88,22 @@ func TestLoadEnvironmentOverrides(t *testing.T) {
 	}
 	if cfg.MySQL.Database != "simple_bilibili" || cfg.JWT.RefreshTTL != 168*time.Hour {
 		t.Error("未设置环境变量的配置应保留 YAML 中的值")
+	}
+}
+
+func TestLoadRejectsInvalidMySQLPool(t *testing.T) {
+	for _, invalid := range []struct{ key, value string }{
+		{"BILIBILI_MYSQL_MAX_OPEN_CONNS", "0"},
+		{"BILIBILI_MYSQL_MAX_IDLE_CONNS", "-1"},
+		{"BILIBILI_MYSQL_CONN_MAX_LIFETIME", "0s"},
+		{"BILIBILI_MYSQL_CONN_MAX_IDLE_TIME", "-1s"},
+	} {
+		t.Run(invalid.key, func(t *testing.T) {
+			t.Setenv(invalid.key, invalid.value)
+			if _, err := Load(examplePath); err == nil {
+				t.Fatalf("应拒绝 %s=%s", invalid.key, invalid.value)
+			}
+		})
 	}
 }
 

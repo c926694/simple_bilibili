@@ -1,19 +1,25 @@
 package bootstrap
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 
+	"simple_bilibili/backend/internal/infra/logger"
+	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/pkg/response"
 )
 
 func TestRouterResponses(t *testing.T) {
-	router := newRouter()
+	var logs bytes.Buffer
+	router := newRouter(metrics.New(nil), slog.New(logger.NewHandler(&logs, nil)))
 	router.GET("/panic", func(c *gin.Context) {
 		panic("触发异常恢复")
 	})
@@ -58,7 +64,11 @@ func TestRouterResponses(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			router.ServeHTTP(recorder, httptest.NewRequest(tt.method, tt.path, nil))
+			req := httptest.NewRequest(tt.method, tt.path, nil)
+			if tt.path == "/panic" {
+				req.Header.Set("X-Request-ID", "recovery-1")
+			}
+			router.ServeHTTP(recorder, req)
 
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("HTTP 状态码为 %d，期望 %d", recorder.Code, http.StatusOK)
@@ -72,5 +82,24 @@ func TestRouterResponses(t *testing.T) {
 				t.Errorf("响应为 %v，期望 %v", got, want)
 			}
 		})
+	}
+	scrape := httptest.NewRecorder()
+	router.ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if scrape.Code != http.StatusOK || !strings.Contains(scrape.Body.String(), `bilibili_http_requests_total{code="10500",method="GET",route="/panic"} 1`) {
+		t.Fatal("/metrics 未记录异常恢复产生的业务状态码")
+	}
+	var recovery, access bool
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry["trace_id"] == "recovery-1" {
+			recovery = recovery || entry["level"] == "ERROR" && entry["route"] == "/panic"
+			access = access || entry["msg"] == "HTTP 请求" && entry["code"] == float64(10500)
+		}
+	}
+	if !recovery || !access {
+		t.Fatal("异常恢复和访问日志应共用请求标识")
 	}
 }

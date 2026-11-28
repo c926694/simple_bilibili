@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 
+	"simple_bilibili/backend/internal/infra/sensitive"
 	"simple_bilibili/backend/internal/middleware"
 	"simple_bilibili/backend/internal/pkg/errcode"
 	"simple_bilibili/backend/internal/pkg/response"
@@ -40,6 +41,7 @@ func (h *Handler) send(c *gin.Context) {
 		response.Fail(c, errcode.InvalidParams, "")
 		return
 	}
+	validated.Content = sensitive.Mask(validated.Content)
 	data, err := h.service.Send(c.Request.Context(), c.GetInt64(middleware.UserIDKey), c.Param("bvid"), validated)
 	h.respond(c, data, err)
 }

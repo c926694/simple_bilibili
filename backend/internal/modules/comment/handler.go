@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"simple_bilibili/backend/internal/infra/sensitive"
 	"simple_bilibili/backend/internal/middleware"
 	"simple_bilibili/backend/internal/pkg/errcode"
 	"simple_bilibili/backend/internal/pkg/response"
@@ -75,7 +76,7 @@ func (h *Handler) create(c *gin.Context) {
 			return
 		}
 	}
-	data, err := h.service.Create(c.Request.Context(), c.Param("bvid"), viewer(c), parentID, content)
+	data, err := h.service.Create(c.Request.Context(), c.Param("bvid"), viewer(c), parentID, sensitive.Mask(content))
 	h.respond(c, data, err)
 }
 

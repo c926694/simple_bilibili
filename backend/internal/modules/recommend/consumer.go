@@ -15,7 +15,7 @@ import (
 
 func (s *Service) RunBehavior(ctx context.Context, cfg config.RocketMQ) error {
 	consumer, err := rocketmq.NewPullConsumer(ctx, cfg, mq.UserBehaviorConsumerGroup,
-		rocketmq.WithPullConsumeFromWhere(rocketmq.ConsumeFromFirstOffset))
+		rocketmq.WithPullConsumeFromWhere(rocketmq.ConsumeFromFirstOffset), rocketmq.WithPullMetrics(s.metrics))
 	if err != nil {
 		return err
 	}

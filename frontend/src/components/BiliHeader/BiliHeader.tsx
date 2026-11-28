@@ -48,8 +48,34 @@ export function BiliHeader({ withBanner = false }: BiliHeaderProps) {
         }
       })
       .catch(() => {})
+
+    // 每 60 秒低频刷新未读角标；页面切后台时跳过，切回前台且超 30 秒立即补拉。
+    let lastFetchedAt = Date.now()
+    const refreshUnread = () => {
+      if (document.visibilityState === 'hidden') {
+        return
+      }
+      lastFetchedAt = Date.now()
+      socialApi
+        .getUnreadNotificationCount()
+        .then((res) => {
+          if (!cancelled) {
+            setUnreadTotal(res.total)
+          }
+        })
+        .catch(() => {})
+    }
+    const timer = window.setInterval(refreshUnread, 60_000)
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAt >= 30_000) {
+        refreshUnread()
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => {
       cancelled = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id])

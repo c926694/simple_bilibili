@@ -12,9 +12,9 @@ import (
 	"simple_bilibili/backend/internal/mq"
 )
 
-func (s *Service) invalidate(ctx context.Context, code string) error {
-	if err := s.store.redis.Del(ctx, detailCacheKey(code)).Err(); err != nil {
-		return fmt.Errorf("失效稿件详情缓存: %w", err)
+func (s *Service) invalidate(ctx context.Context, code string, id int64) error {
+	if err := s.store.redis.Del(ctx, detailCacheKey(code), summaryCacheKey(id)).Err(); err != nil {
+		return fmt.Errorf("失效稿件缓存: %w", err)
 	}
 	return nil
 }
@@ -120,6 +120,7 @@ func (s *Service) claimJob(ctx context.Context, event mq.VideoTranscodeTask, tim
 func (s *Service) completeJob(ctx context.Context, row video, p part, workErr error, retryDelay time.Duration, canceled bool) error {
 	var retry part
 	var changed bool
+	var previous, updated video
 	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		current, saved, err := s.loadJob(ctx, row.ID, p.ID)
 		if err != nil {
@@ -150,18 +151,20 @@ func (s *Service) completeJob(ctx context.Context, row video, p part, workErr er
 		if err != nil {
 			return err
 		}
-		previous := current
+		previous = current
 		summarize(&current, parts, time.Now().UTC())
 		if err := s.store.updateVideoState(ctx, current); err != nil {
 			return err
 		}
+		updated = current
 		// 记录本次状态变化引起的投稿动态和系统通知。
 		return s.recordSocialState(ctx, current, previous)
 	})
 	if err != nil || !changed {
 		return err
 	}
-	if err := s.invalidate(ctx, row.BVID); err != nil {
+	s.invalidatePublicLists(ctx, previous, updated)
+	if err := s.invalidate(ctx, row.BVID, row.ID); err != nil {
 		return err
 	}
 	if retry.ID != 0 && !canceled {

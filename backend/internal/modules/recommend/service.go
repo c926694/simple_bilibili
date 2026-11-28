@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 
+	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/modules/video"
 	"simple_bilibili/backend/internal/mq"
 )
@@ -16,14 +18,16 @@ const profileTTL = 30 * 24 * time.Hour
 const dislikeTTL = 7 * 24 * time.Hour
 
 type Service struct {
-	videos   *video.Service
-	store    *Store
-	behavior *mq.BehaviorPublisher
-	logger   *slog.Logger
+	videos       *video.Service
+	store        *Store
+	behavior     *mq.BehaviorPublisher
+	logger       *slog.Logger
+	metrics      *metrics.Recorder
+	rankingLoads singleflight.Group
 }
 
-func NewService(videos *video.Service, store *Store, behavior *mq.BehaviorPublisher, logger *slog.Logger) *Service {
-	return &Service{videos: videos, store: store, behavior: behavior, logger: logger}
+func NewService(videos *video.Service, store *Store, behavior *mq.BehaviorPublisher, logger *slog.Logger, recorder *metrics.Recorder) *Service {
+	return &Service{videos: videos, store: store, behavior: behavior, logger: logger, metrics: recorder}
 }
 
 func (s *Service) Banners(ctx context.Context) ([]Banner, error) {

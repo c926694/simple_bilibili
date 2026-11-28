@@ -22,8 +22,10 @@ func (s *Service) RunRefresh(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func (s *Service) RefreshHotScores(ctx context.Context) error {
-	now := time.Now().UTC()
+func (s *Service) RefreshHotScores(ctx context.Context) (err error) {
+	start := time.Now()
+	defer func() { s.metrics.RecordHotRefresh(time.Since(start), err) }()
+	now := start.UTC()
 	categories, err := s.videos.Categories(ctx)
 	if err != nil {
 		return err

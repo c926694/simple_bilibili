@@ -15,6 +15,7 @@ import (
 
 	"simple_bilibili/backend/internal/config"
 	"simple_bilibili/backend/internal/infra/ffmpeg"
+	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/infra/minio"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/mq"
@@ -40,6 +41,7 @@ func (s *Service) StartConsumer(ctx context.Context, messaging config.RocketMQ, 
 	ctx, cancel := context.WithCancel(ctx)
 	client, err := rocketmq.NewPushConsumer(ctx, messaging, mq.VideoTranscodeConsumerGroup,
 		rocketmq.WithConsumeFromWhere(rocketmq.ConsumeFromFirstOffset),
+		rocketmq.WithPushMetrics(s.metrics),
 		// 等待信号量与执行任务分别受根上下文和 FFmpeg 执行期限控制。
 		rocketmq.WithHandleTimeout(time.Duration(1<<63-1)))
 	if err != nil {
@@ -123,7 +125,12 @@ func (c *Consumer) handle(messageCtx context.Context, msg rocketmq.Message) erro
 	if err != nil || p.ID == 0 {
 		return err
 	}
-	workErr := c.service.invalidate(ctx, row.BVID)
+	start := time.Now()
+	result := metrics.TranscodeRetry
+	c.service.metrics.TranscodeStarted()
+	defer func() { c.service.metrics.TranscodeFinished(result, time.Since(start)) }()
+
+	workErr := c.service.invalidate(ctx, row.BVID, row.ID)
 	if workErr == nil {
 		// 下载、读取视频信息、生成封面与 HLS。
 		p, workErr = c.transcode(root, ctx, row, p)
@@ -141,7 +148,10 @@ func (c *Consumer) handle(messageCtx context.Context, msg rocketmq.Message) erro
 	if err := c.service.completeJob(finishCtx, row, p, workErr, delay, canceled); err != nil {
 		return errors.Join(workErr, err)
 	}
-	if workErr != nil && !canceled && delay == 0 {
+	if workErr == nil {
+		result = metrics.TranscodeSuccess
+	} else if !canceled && delay == 0 {
+		result = metrics.TranscodeFailed
 		return rocketmq.PermanentError(workErr)
 	}
 	return nil
@@ -277,7 +287,7 @@ func (c *Consumer) automaticCover(ctx context.Context, dir, input string, row vi
 	if err := c.service.store.setAutomaticCover(ctx, row.ID, "/storage/"+key, thumbURL); err != nil {
 		return err
 	}
-	return c.service.invalidate(ctx, row.BVID)
+	return c.service.invalidate(ctx, row.BVID, row.ID)
 }
 
 func (c *Consumer) uploadQuality(ctx context.Context, dir string, p part, quality string) (string, int64, error) {

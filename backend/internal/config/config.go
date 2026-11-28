@@ -41,11 +41,15 @@ type App struct {
 }
 
 type MySQL struct {
-	Addr           string        `mapstructure:"addr" validate:"endpoint"`
-	User           string        `mapstructure:"user" validate:"required"`
-	Password       string        `mapstructure:"password"`
-	Database       string        `mapstructure:"database" validate:"required"`
-	ConnectTimeout time.Duration `mapstructure:"connect_timeout" validate:"gt=0"`
+	Addr            string        `mapstructure:"addr" validate:"endpoint"`
+	User            string        `mapstructure:"user" validate:"required"`
+	Password        string        `mapstructure:"password"`
+	Database        string        `mapstructure:"database" validate:"required"`
+	ConnectTimeout  time.Duration `mapstructure:"connect_timeout" validate:"gt=0"`
+	MaxOpenConns    int           `mapstructure:"max_open_conns" validate:"gte=1"`
+	MaxIdleConns    int           `mapstructure:"max_idle_conns" validate:"gte=1"`
+	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime" validate:"gt=0"`
+	ConnMaxIdleTime time.Duration `mapstructure:"conn_max_idle_time" validate:"gt=0"`
 }
 
 type Redis struct {
@@ -97,6 +101,10 @@ func Load(path string) (Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AllowEmptyEnv(true)
 	v.AutomaticEnv()
+	v.SetDefault("mysql.max_open_conns", 60)
+	v.SetDefault("mysql.max_idle_conns", 60)
+	v.SetDefault("mysql.conn_max_lifetime", "15m")
+	v.SetDefault("mysql.conn_max_idle_time", "5m")
 	v.SetDefault("social.fanout_threshold", 5000)
 	v.SetDefault("recommend.hot_refresh_interval", "5m")
 	v.SetDefault("ffmpeg.task_timeout", "10m")

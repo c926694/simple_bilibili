@@ -15,6 +15,7 @@ import (
 
 	"simple_bilibili/backend/internal/config"
 	"simple_bilibili/backend/internal/infra/logger"
+	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/infra/minio"
 	"simple_bilibili/backend/internal/infra/mysql"
 	redisinfra "simple_bilibili/backend/internal/infra/redis"
@@ -33,6 +34,7 @@ type App struct {
 	recommend        config.Recommend
 	messaging        config.RocketMQ
 	db               *sqlx.DB
+	metrics          *metrics.Recorder
 	redis            *redis.Client
 	producer         *rocketmq.Producer
 	behaviorProducer *rocketmq.Producer
@@ -94,14 +96,16 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	tokens := jwt.New(cfg.JWT)
 	appLogger := logger.New(cfg.App.Mode)
 	behavior := mq.NewBehaviorPublisher(behaviorProducer, ids, appLogger)
-	hub := ws.NewHub()
+	recorder := metrics.New(db)
+	hub := ws.NewHub(recorder)
 	return &App{
-		Modules:          NewModules(db, client, objects, producer, behavior, tokens, ids, appLogger, hub, cfg.Upload, cfg.Social),
+		Modules:          NewModules(db, client, objects, producer, behavior, tokens, ids, appLogger, hub, recorder, cfg.Upload, cfg.Social),
 		config:           cfg.App,
 		ffmpeg:           cfg.FFmpeg,
 		recommend:        cfg.Recommend,
 		messaging:        cfg.RocketMQ,
 		db:               db,
+		metrics:          recorder,
 		redis:            client,
 		producer:         producer,
 		behaviorProducer: behaviorProducer,

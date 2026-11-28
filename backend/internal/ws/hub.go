@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"simple_bilibili/backend/internal/infra/metrics"
 )
 
 const (
@@ -45,14 +47,15 @@ type room struct {
 
 type Hub struct {
 	mu      sync.Mutex
+	metrics *metrics.Recorder
 	rooms   map[int64]*room
 	users   map[int64]map[*peer]struct{}
 	closed  bool
 	clients sync.WaitGroup
 }
 
-func NewHub() *Hub {
-	return &Hub{rooms: make(map[int64]*room), users: make(map[int64]map[*peer]struct{})}
+func NewHub(recorder *metrics.Recorder) *Hub {
+	return &Hub{metrics: recorder, rooms: make(map[int64]*room), users: make(map[int64]map[*peer]struct{})}
 }
 
 func (h *Hub) Run(ctx context.Context) {
@@ -97,8 +100,10 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, videoID, userID int6
 	if active == nil {
 		active = &room{peers: make(map[*peer]struct{})}
 		h.rooms[videoID] = active
+		h.metrics.AddWSRooms(1)
 	}
 	active.peers[p] = struct{}{}
+	h.metrics.AddWSConnections(1)
 	active.dirty = true
 	if userID != 0 {
 		if h.users[userID] == nil {
@@ -135,6 +140,9 @@ func (h *Hub) BroadcastVideo(videoID int64, kind string, data any) error {
 	payload, err := json.Marshal(frame{kind, data})
 	if err != nil {
 		return err
+	}
+	if kind == "danmaku" {
+		h.metrics.DanmakuBroadcast()
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -186,6 +194,7 @@ func (h *Hub) queueLocked(p *peer, payload []byte) {
 	case p.out <- payload:
 	default:
 		// 满队列的连接立即移除，其他订阅者可继续收到广播。
+		h.metrics.WSDroppedClient()
 		h.removeLocked(p)
 	}
 }
@@ -199,9 +208,11 @@ func (h *Hub) removeLocked(p *peer) {
 		return
 	}
 	delete(active.peers, p)
+	h.metrics.AddWSConnections(-1)
 	active.dirty = true
 	if len(active.peers) == 0 {
 		delete(h.rooms, p.videoID)
+		h.metrics.AddWSRooms(-1)
 	}
 	if p.userID != 0 {
 		delete(h.users[p.userID], p)

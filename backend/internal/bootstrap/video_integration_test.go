@@ -44,13 +44,15 @@ type integrationVideo struct {
 		Username string `json:"username"`
 	} `json:"author"`
 	Parts []struct {
-		ID      string `json:"id"`
-		Title   string `json:"title"`
-		Index   int    `json:"part_index"`
-		Status  int    `json:"transcode_status"`
-		HLS1080 string `json:"hls_1080p_url"`
-		HLS720  string `json:"hls_720p_url"`
-		HLS480  string `json:"hls_480p_url"`
+		ID        string `json:"id"`
+		Title     string `json:"title"`
+		Index     int    `json:"part_index"`
+		Status    int    `json:"transcode_status"`
+		HLSMaster string `json:"hls_master_url"`
+		HLS1080   string `json:"hls_1080p_url"`
+		HLS720    string `json:"hls_720p_url"`
+		HLS480    string `json:"hls_480p_url"`
+		HLS360    string `json:"hls_360p_url"`
 	} `json:"parts"`
 }
 
@@ -147,6 +149,12 @@ func TestVideoIntegration(t *testing.T) {
 			}
 		}
 		keys := []string{"user:refresh:" + userID, "rate:auth:register:" + c.ip}
+		for _, row := range rows {
+			keys = append(keys, fmt.Sprintf("video:summary:{%d}", row.ID))
+		}
+		for _, category := range []int{0, 1, 2, 13, 99999} {
+			keys = append(keys, fmt.Sprintf("video:list:first:{%d}", category))
+		}
 		for _, code := range codes {
 			key := "video:detail:{" + code + "}"
 			keys = append(keys, key)
@@ -197,6 +205,20 @@ func TestVideoIntegration(t *testing.T) {
 
 	low := videoSample(t, cfg.FFmpeg.Binary, "320x180", false)
 	uploaded := c.uploadVideoSample(t, access, "sample.mp4", low)
+	firstPages := []string{videosURL, videosURL + "?category_id=1", videosURL + "?category_id=1&sort=play&page_size=5"}
+	listVideo := func(path, bvid string) (integrationVideo, bool) {
+		var page integrationVideoPage
+		c.call(t, http.MethodGet, path, "", nil, 0, &page)
+		for _, item := range page.Items {
+			if item.BVID == bvid {
+				return item, true
+			}
+		}
+		return integrationVideo{}, false
+	}
+	for _, path := range firstPages {
+		listVideo(path, "")
+	}
 	title := "测试稿件 %_! " + nonce
 	create := map[string]any{"title": title, "description": "用于验证同进程转码", "category_id": 1,
 		"tags": []string{tagName, tagName}, "upload_task_id": uploaded}
@@ -209,17 +231,46 @@ func TestVideoIntegration(t *testing.T) {
 		t.Fatalf("投稿响应不符: %+v", created)
 	}
 	full := c.waitVideoState(t, created.BVID, "", 3)
+	fullID, err := strconv.ParseInt(full.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitInteraction(t, func() bool {
+		for _, path := range firstPages {
+			if _, found := listVideo(path, full.BVID); !found {
+				return false
+			}
+		}
+		return true
+	})
+	listKey := "video:list:first:{1}"
+	fields := []string{"latest:20", "play:5"}
+	ttls, err := app.redis.HTTL(t.Context(), listKey, fields...).Result()
+	if err != nil || len(ttls) != 2 || ttls[0] <= 0 || ttls[0] > 15 || ttls[1] <= 0 || ttls[1] > 15 {
+		t.Fatalf("首屏缓存字段有效期为 %v，错误 %v", ttls, err)
+	}
+	if err := app.redis.HSet(t.Context(), listKey, "latest:20", "{").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := listVideo(firstPages[1], full.BVID); !found {
+		t.Fatal("首屏缓存损坏时回源未返回已发布稿件")
+	}
 	first := full.Parts[0]
-	if first.HLS480 == "" || first.HLS720 != "" || first.HLS1080 != "" || full.Duration < 1 || full.PublishedAt == nil ||
+	if first.HLSMaster == "" || first.HLS360 == "" || first.HLS480 != "" || first.HLS720 != "" || first.HLS1080 != "" ||
+		full.Duration < 1 || full.PublishedAt == nil ||
 		full.Author.ID != userID || full.Author.Username != username || len(full.Tags) != 1 || full.Tags[0] != tagName {
 		t.Fatalf("已发布稿件详情不符: %+v", full)
 	}
 	checkVideoObject(t, cfg.MinIO, objects, full.CoverURL, "image/jpeg")
-	playlist := checkVideoObject(t, cfg.MinIO, objects, first.HLS480, "application/vnd.apple.mpegurl")
+	master := checkVideoObject(t, cfg.MinIO, objects, first.HLSMaster, "application/vnd.apple.mpegurl")
+	if !strings.Contains(master, "RESOLUTION=320x180") || !strings.Contains(master, "360p/index.m3u8") {
+		t.Fatalf("自适应主播放列表不符: %s", master)
+	}
+	playlist := checkVideoObject(t, cfg.MinIO, objects, first.HLS360, "application/vnd.apple.mpegurl")
 	if !strings.Contains(playlist, "#EXTM3U") || !strings.Contains(playlist, "#EXT-X-ENDLIST") {
 		t.Fatal("HLS 播放列表不完整")
 	}
-	checkVideoObject(t, cfg.MinIO, objects, strings.TrimSuffix(first.HLS480, "index.m3u8")+"seg_00000.ts", "video/mp2t")
+	checkVideoObject(t, cfg.MinIO, objects, strings.TrimSuffix(first.HLS360, "index.m3u8")+"seg_00000.ts", "video/mp2t")
 	if err := app.redis.Get(t.Context(), "video:detail:{"+full.BVID+"}").Err(); err != nil {
 		t.Fatalf("已发布详情未写入缓存: %v", err)
 	}
@@ -231,8 +282,37 @@ func TestVideoIntegration(t *testing.T) {
 	var reused integrationVideo
 	create["title"] = "复用 " + nonce
 	c.call(t, http.MethodPost, videosURL, access, create, 0, &reused)
-	if reused.Status != 3 || reused.Parts[0].HLS480 != first.HLS480 || reused.Duration != full.Duration {
+	if reused.Status != 3 || reused.Parts[0].HLSMaster != first.HLSMaster || reused.Parts[0].HLS360 != first.HLS360 || reused.Duration != full.Duration {
 		t.Fatalf("同文件未复用转码结果: %+v", reused)
+	}
+	reusedID, err := strconv.ParseInt(reused.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaryKey := "video:summary:{" + full.ID + "}"
+	if _, err := app.Modules.Video.SummariesByIDs(ctx, []int64{fullID}); err != nil {
+		t.Fatal(err)
+	}
+	if ttl, err := app.redis.TTL(ctx, summaryKey).Result(); err != nil || ttl < 29*time.Second || ttl > 45*time.Second {
+		t.Fatalf("视频摘要 TTL 为 %s，错误 %v", ttl, err)
+	}
+	if err := app.redis.Set(ctx, "video:summary:{"+reused.ID+"}", "{", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.db.ExecContext(ctx, "UPDATE video SET title = ? WHERE id = ?", "摘要回源测试标题", fullID); err != nil {
+		t.Fatal(err)
+	}
+	summaries, err := app.Modules.Video.SummariesByIDs(ctx, []int64{fullID, reusedID, fullID, 1})
+	if err != nil || len(summaries) != 2 || summaries[fullID].Title != full.Title || summaries[reusedID].Title != reused.Title {
+		t.Fatalf("摘要混合命中结果为 %v，错误 %v", summaries, err)
+	}
+	if _, err := app.db.ExecContext(ctx, "UPDATE video SET title = ? WHERE id = ?", full.Title, fullID); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range firstPages {
+		if _, found := listVideo(path, reused.BVID); !found {
+			t.Fatalf("首屏 %s 未包含复用发布的稿件", path)
+		}
 	}
 	var found struct {
 		Videos integrationVideoPage
@@ -266,12 +346,39 @@ func TestVideoIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	full = c.waitVideoState(t, full.BVID, "", 3)
-	if full.Title != "已编辑 "+nonce || full.Parts[0].HLS720 == "" || full.Parts[0].HLS480 == "" || full.Parts[0].HLS1080 != "" || full.Parts[1].HLS480 != first.HLS480 {
+	highPart := full.Parts[0]
+	if full.Title != "已编辑 "+nonce || highPart.HLSMaster == "" || highPart.HLS720 == "" || highPart.HLS480 == "" ||
+		highPart.HLS360 == "" || highPart.HLS1080 != "" || full.Parts[1].HLS360 != first.HLS360 {
 		t.Fatalf("追加分 P 后的稿件不符: %+v", full)
 	}
-	c.call(t, http.MethodPut, videosURL+"/"+full.BVID, access, map[string]any{"parts": []map[string]string{{"id": first.ID, "title": "只保留原视频"}}}, 0, &edit)
+	newCategory := videosURL + "?category_id=2"
+	for _, path := range append(slices.Clone(firstPages), newCategory) {
+		listVideo(path, full.BVID)
+	}
+	if _, err := app.Modules.Video.SummariesByIDs(ctx, []int64{fullID}); err != nil {
+		t.Fatal(err)
+	}
+	editedTitle := "更新分区 **** " + nonce
+	c.call(t, http.MethodPut, videosURL+"/"+full.BVID, access, map[string]any{
+		"title": "更新分区 出售假证 " + nonce, "category_id": 2,
+		"parts": []map[string]string{{"id": first.ID, "title": "只保留原视频"}},
+	}, 0, &edit)
 	if len(edit.Parts) != 1 || edit.Parts[0].Index != 1 || edit.Status != 3 {
 		t.Fatalf("删除分 P 后的稿件不符: %+v", edit)
+	}
+	summaries, err = app.Modules.Video.SummariesByIDs(ctx, []int64{fullID})
+	if err != nil || summaries[fullID].Title != editedTitle {
+		t.Fatalf("编辑后的摘要为 %v，错误 %v", summaries[fullID], err)
+	}
+	for _, path := range firstPages[1:] {
+		if _, found := listVideo(path, full.BVID); found {
+			t.Fatalf("编辑分区后旧首屏 %s 仍包含稿件", path)
+		}
+	}
+	for _, path := range []string{videosURL, newCategory} {
+		if item, found := listVideo(path, full.BVID); !found || item.Title != editedTitle {
+			t.Fatalf("编辑后首屏 %s 未返回新标题", path)
+		}
 	}
 
 	badID := c.uploadVideoSample(t, access, "broken.mp4", []byte("不可解码的源视频数据"))
@@ -302,6 +409,14 @@ func TestVideoIntegration(t *testing.T) {
 	}
 
 	c.call(t, http.MethodDelete, videosURL+"/"+full.BVID, access, nil, 0, nil)
+	if summaries, err := app.Modules.Video.SummariesByIDs(ctx, []int64{fullID}); err != nil || len(summaries) != 0 {
+		t.Fatalf("下架后返回摘要 %v，错误 %v", summaries, err)
+	}
+	for _, path := range []string{videosURL, newCategory} {
+		if _, found := listVideo(path, full.BVID); found {
+			t.Fatalf("下架后首屏 %s 仍包含稿件", path)
+		}
+	}
 	c.call(t, http.MethodGet, videosURL+"/"+full.BVID, "", nil, 20005, nil)
 	var mine integrationVideoPage
 	c.call(t, http.MethodGet, videosURL+"/mine", access, nil, 0, &mine)

@@ -1,6 +1,7 @@
 package user
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -27,10 +28,10 @@ var phonePattern = regexp.MustCompile(`^[0-9]{7,15}$`)
 type Handler struct {
 	service *Service
 	logger  *slog.Logger
-	checkin middleware.DailyCheckinHook
+	checkin func(context.Context, int64) (bool, int, error)
 }
 
-func NewHandler(service *Service, logger *slog.Logger, checkin middleware.DailyCheckinHook) *Handler {
+func NewHandler(service *Service, logger *slog.Logger, checkin func(context.Context, int64) (bool, int, error)) *Handler {
 	return &Handler{service: service, logger: logger, checkin: checkin}
 }
 
@@ -107,7 +108,13 @@ func (h *Handler) logout(c *gin.Context) {
 }
 
 func (h *Handler) me(c *gin.Context) {
-	result, err := h.service.Me(c.Request.Context(), c.GetInt64(middleware.UserIDKey))
+	ctx := c.Request.Context()
+	userID := c.GetInt64(middleware.UserIDKey)
+	if _, _, err := h.checkin(ctx, userID); err != nil {
+		h.respond(c, nil, err)
+		return
+	}
+	result, err := h.service.Me(ctx, userID)
 	h.respond(c, result, err)
 }
 

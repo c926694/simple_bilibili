@@ -158,6 +158,13 @@ func TestInteractionIntegration(t *testing.T) {
 	}
 	first, second, third := videos[0], videos[1], videos[2]
 	firstPath := videosURL + "/" + first.code
+	c.call(t, http.MethodGet, firstPath+"/interaction", viewer, nil, 0, nil)
+	var checkins int
+	if err := app.db.GetContext(ctx, &checkins, "SELECT COUNT(*) FROM user_checkin WHERE user_id = ?", users[1]); err != nil || checkins != 0 {
+		t.Fatalf("普通鉴权请求产生 %d 条签到记录，错误 %v", checkins, err)
+	}
+	c.call(t, http.MethodGet, usersURL+"/me", viewer, nil, 0, nil)
+	c.call(t, http.MethodGet, usersURL+"/me/checkin", poor, nil, 0, nil)
 	c.call(t, http.MethodPost, firstPath+"/coin", author, map[string]any{"count": 1, "request_id": "self"}, 40002, nil)
 	checkConcurrentCodes(t, func(index int) (userEnvelope, error) {
 		return c.request(ctx, http.MethodPost, firstPath+"/coin", viewer, map[string]any{"count": 2, "request_id": "viewer-" + strconv.Itoa(index)})
@@ -217,6 +224,20 @@ func TestInteractionIntegration(t *testing.T) {
 	status := register("intStatus")
 	verifyInteractionCheckin(t, c, app, mixed, users[3], shanghai, true)
 	verifyInteractionCheckin(t, c, app, status, users[4], shanghai, false)
+	verifyWriteLimits(t, c, firstPath, users[0], mixed)
+}
+
+func verifyWriteLimits(t *testing.T, c userIntegration, videoPath, authorID, access string) {
+	t.Helper()
+	image := map[string]any{"biz_type": "avatar", "content_type": "image/png", "file_size": 10}
+	for range 30 {
+		c.call(t, http.MethodPost, videoPath+"/like", access, nil, 0, nil)
+		c.call(t, http.MethodPost, "/api/v1/uploads/image-presign", access, image, 0, nil)
+		c.call(t, http.MethodGet, videosURL+"/search?keyword=互动", "", nil, 0, nil)
+	}
+	c.call(t, http.MethodPost, "/api/v1/users/"+authorID+"/follow", access, nil, 10005, nil)
+	c.call(t, http.MethodPost, "/api/v1/uploads/video/init", access, nil, 10005, nil)
+	c.call(t, http.MethodGet, videosURL+"/search?keyword=互动", "", nil, 10005, nil)
 }
 
 func checkConcurrentCodes(t *testing.T, run func(int) (userEnvelope, error), first, second int) {

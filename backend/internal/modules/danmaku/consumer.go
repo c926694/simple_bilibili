@@ -11,14 +11,15 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"simple_bilibili/backend/internal/config"
+	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/tx"
 )
 
-func (s *Service) RunPersistence(ctx context.Context, cfg config.RocketMQ) error {
+func (s *Service) RunPersistence(ctx context.Context, cfg config.RocketMQ, recorder *metrics.Recorder) error {
 	client, err := rocketmq.NewPullConsumer(ctx, cfg, mq.DanmakuPersistConsumerGroup,
-		rocketmq.WithPullConsumeFromWhere(rocketmq.ConsumeFromFirstOffset))
+		rocketmq.WithPullConsumeFromWhere(rocketmq.ConsumeFromFirstOffset), rocketmq.WithPullMetrics(recorder))
 	if err != nil {
 		return err
 	}

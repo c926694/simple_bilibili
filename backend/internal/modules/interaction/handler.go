@@ -183,8 +183,15 @@ func (h *Handler) deleteHistory(c *gin.Context) {
 	h.respond(c, nil, h.service.DeleteHistory(c.Request.Context(), identity(c), c.Param("bvid")))
 }
 func (h *Handler) checkinStatus(c *gin.Context) {
-	result, err := h.service.CheckinStatus(c.Request.Context(), identity(c))
-	result.JustCheckedIn = c.GetBool(middleware.JustCheckedInKey)
+	ctx := c.Request.Context()
+	userID := identity(c)
+	justCheckedIn, _, err := h.service.EnsureDailyCheckin(ctx, userID)
+	if err != nil {
+		h.respond(c, nil, err)
+		return
+	}
+	result, err := h.service.CheckinStatus(ctx, userID)
+	result.JustCheckedIn = justCheckedIn
 	if result.JustCheckedIn && c.Request.Method == http.MethodPost {
 		result.RewardCoins = 1
 	}

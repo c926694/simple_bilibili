@@ -10,12 +10,13 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"simple_bilibili/backend/internal/config"
+	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/mq"
 	"simple_bilibili/backend/internal/pkg/errcode"
 )
 
-func (s *Service) Run(ctx context.Context, cfg config.RocketMQ) error {
+func (s *Service) Run(ctx context.Context, cfg config.RocketMQ, recorder *metrics.Recorder) error {
 	group, ctx := errgroup.WithContext(ctx)
 	for _, stream := range []struct {
 		topic, group string
@@ -24,7 +25,8 @@ func (s *Service) Run(ctx context.Context, cfg config.RocketMQ) error {
 		{mq.DynamicFanoutTopic, mq.DynamicFanoutConsumerGroup, s.fanoutBatch},
 		{mq.NotificationTopic, mq.NotificationConsumerGroup, s.notificationBatch},
 	} {
-		client, err := rocketmq.NewPullConsumer(ctx, cfg, stream.group, rocketmq.WithPullConsumeFromWhere(rocketmq.ConsumeFromFirstOffset))
+		client, err := rocketmq.NewPullConsumer(ctx, cfg, stream.group,
+			rocketmq.WithPullConsumeFromWhere(rocketmq.ConsumeFromFirstOffset), rocketmq.WithPullMetrics(recorder))
 		if err != nil {
 			return err
 		}

@@ -209,10 +209,25 @@ func (f *recommendFixture) verifyRankings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		responseKey := fmt.Sprintf("recommend:rankings:{%d}", scope.id)
+		var first recommendRankingPage
+		f.client.call(t, http.MethodGet, strings.Replace(path, "limit=100", "limit=1", 1), "", nil, 0, &first)
+		if len(first.Items) != 1 {
+			t.Fatalf("limit=1 返回 %d 条", len(first.Items))
+		}
+		top := first.Items[0].Video
+		f.exec(t, "UPDATE video SET title = ? WHERE id = ?", "榜单缓存测试标题", top.ID)
 		var page recommendRankingPage
 		f.client.call(t, http.MethodGet, path, "", nil, 0, &page)
+		f.exec(t, "UPDATE video SET title = ? WHERE id = ?", top.Title, top.ID)
 		if page.CategoryID != scope.id || len(page.Items) != scope.wantLen || page.UpdatedAt.IsZero() {
 			t.Fatalf("榜单字段不符，分区 %d，条目 %d，时间 %s", page.CategoryID, len(page.Items), page.UpdatedAt)
+		}
+		if page.Items[0].Video.Title != top.Title || !page.UpdatedAt.Equal(first.UpdatedAt) {
+			t.Fatalf("完整榜单缓存返回标题 %q、时间 %s", page.Items[0].Video.Title, page.UpdatedAt)
+		}
+		if ttl, err := f.app.redis.TTL(ctx, responseKey).Result(); err != nil || ttl <= 0 || ttl > 30*time.Second {
+			t.Fatalf("完整榜单缓存有效期 %s，错误 %v", ttl, err)
 		}
 		for i, item := range page.Items {
 			if item.Rank != i+1 || item.Video.Author == nil || (scope.id > 0 && int(item.Video.Category.ID) != scope.id) {
@@ -228,7 +243,7 @@ func (f *recommendFixture) verifyRankings(t *testing.T) {
 		if after, err := f.app.redis.Get(ctx, scope.key).Result(); err != nil || after != before {
 			t.Fatalf("榜单命中缓存时内容变化 %v", err)
 		}
-		if err := f.app.redis.Del(ctx, scope.key).Err(); err != nil {
+		if err := f.app.redis.Del(ctx, scope.key, responseKey).Err(); err != nil {
 			t.Fatal(err)
 		}
 		f.client.call(t, http.MethodGet, path, "", nil, 0, &page)
@@ -241,6 +256,19 @@ func (f *recommendFixture) verifyRankings(t *testing.T) {
 	}
 	if err := f.app.Modules.Recommend.RefreshHotScores(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := f.app.redis.Exists(ctx, "recommend:rankings:{0}", "recommend:rankings:{1}").Result(); err != nil || n != 0 {
+		t.Fatalf("刷新热度后仍有 %d 个旧榜单响应，错误 %v", n, err)
+	}
+	for _, key := range []string{"recommend:rankings:{0}", "recommend:rank:all"} {
+		if err := f.app.redis.Set(ctx, key, "{", time.Second).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var fresh recommendRankingPage
+	f.client.call(t, http.MethodGet, rankingsURL+"?limit=1", "", nil, 0, &fresh)
+	if len(fresh.Items) != 1 || fresh.Items[0].Video.ID != a.id {
+		t.Fatalf("榜单缓存损坏时回源结果为 %+v", fresh)
 	}
 	var empty recommendRankingPage
 	f.client.call(t, http.MethodGet, rankingsURL+"?category_id=15", "", nil, 0, &empty)
@@ -503,7 +531,7 @@ func (f *recommendFixture) clean(t *testing.T) {
 	}
 	ids := make([]int64, 0, len(f.videos))
 	fields := make([]string, 0, len(f.videos))
-	keys := []string{"rate:auth:register:" + f.client.ip, "recommend:rank:all"}
+	keys := []string{"rate:auth:register:" + f.client.ip, "recommend:rank:all", "recommend:rankings:{0}"}
 	for _, row := range f.videos {
 		ids = append(ids, row.id)
 		field := strconv.FormatInt(row.id, 10)
@@ -511,7 +539,7 @@ func (f *recommendFixture) clean(t *testing.T) {
 		keys = append(keys, "video:detail:{"+row.bvid+"}", "interaction:{play}:seen:"+field+":ip:"+f.client.ip, "interaction:share:"+field+":ip:"+f.client.ip)
 	}
 	for i := 1; i <= 15; i++ {
-		keys = append(keys, fmt.Sprintf("recommend:rank:cat:{%d}", i))
+		keys = append(keys, fmt.Sprintf("recommend:rank:cat:{%d}", i), fmt.Sprintf("recommend:rankings:{%d}", i))
 	}
 	for _, table := range []string{"user_video_behavior", "video_stat_event", "interaction_stat_outbox", "watch_history",
 		"video_interaction", "coin_ledger", "favorite_item", "video_tag", "video_part", "video_stat"} {

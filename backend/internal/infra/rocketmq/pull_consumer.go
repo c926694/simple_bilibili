@@ -15,6 +15,7 @@ import (
 	"github.com/apache/rocketmq-client-go/v2/rlog"
 
 	"simple_bilibili/backend/internal/config"
+	"simple_bilibili/backend/internal/infra/metrics"
 )
 
 type PullBatchHandler func(ctx context.Context, batch []Message) error
@@ -27,6 +28,7 @@ type PullBatchConfig struct {
 
 type pullSettings struct {
 	fromWhere ConsumeFromWhere
+	metrics   *metrics.Recorder
 }
 
 type PullOption func(*pullSettings)
@@ -35,8 +37,14 @@ func WithPullConsumeFromWhere(from ConsumeFromWhere) PullOption {
 	return func(settings *pullSettings) { settings.fromWhere = from }
 }
 
+func WithPullMetrics(recorder *metrics.Recorder) PullOption {
+	return func(settings *pullSettings) { settings.metrics = recorder }
+}
+
 type PullConsumer struct {
 	options  []consumer.Option
+	group    string
+	metrics  *metrics.Recorder
 	mu       sync.Mutex
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -62,7 +70,7 @@ func NewPullConsumer(ctx context.Context, cfg config.RocketMQ, groupName string,
 		consumer.WithInstance("pull-" + rand.Text()),
 		consumer.WithConsumeFromWhere(settings.fromWhere),
 		consumer.WithAutoCommit(false),
-	}}, nil
+	}, group: groupName, metrics: settings.metrics}, nil
 }
 
 func (c *PullConsumer) RunBatch(ctx context.Context, topic, tagExpr string, cfg PullBatchConfig, handler PullBatchHandler) (err error) {
@@ -110,7 +118,7 @@ func (c *PullConsumer) RunBatch(ctx context.Context, topic, tagExpr string, cfg 
 		for _, message := range request.GetMsgList() {
 			batch = append(batch, fromSDK(message))
 		}
-		handled, err := handleBatch(ctx, cfg.RetryBackoff, handler, batch)
+		handled, err := c.handleBatch(ctx, topic, cfg.RetryBackoff, handler, batch)
 		if err != nil || !handled {
 			return err
 		}
@@ -124,7 +132,7 @@ func (c *PullConsumer) RunBatch(ctx context.Context, topic, tagExpr string, cfg 
 	return nil
 }
 
-func handleBatch(ctx context.Context, backoff time.Duration, handler PullBatchHandler, batch []Message) (bool, error) {
+func (c *PullConsumer) handleBatch(ctx context.Context, topic string, backoff time.Duration, handler PullBatchHandler, batch []Message) (bool, error) {
 	// 同一批次只在消息共用追踪标识时绑定到批次上下文。
 	traceID := batch[0].Properties[TraceIDProperty]
 	for _, msg := range batch[1:] {
@@ -135,7 +143,9 @@ func handleBatch(ctx context.Context, backoff time.Duration, handler PullBatchHa
 	}
 	ctx = WithTraceID(ctx, traceID)
 	for ctx.Err() == nil {
+		start := time.Now()
 		err := handler(ctx, batch)
+		c.metrics.RecordMQConsume(topic, c.group, len(batch), time.Since(start), err)
 		if err == nil {
 			return true, nil
 		}

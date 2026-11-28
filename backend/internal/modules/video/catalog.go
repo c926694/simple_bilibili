@@ -20,6 +20,83 @@ func (s *Service) Categories(ctx context.Context) ([]categoryListing, error) {
 }
 
 func (s *Service) List(ctx context.Context, filter listFilter) (videoPage, error) {
+	if filter.Mine || filter.Keyword != "" || filter.AuthorID != 0 || filter.Cursor != nil {
+		return s.queryList(ctx, filter)
+	}
+	key := publicListKey(filter.CategoryID)
+	field := fmt.Sprintf("%s:%d", filter.Sort, filter.Size)
+	result := s.listLoads.DoChan(key+":"+field, func() (any, error) {
+		// 一个请求取消时，同一首屏的其他请求仍可等待回源。
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return s.cachedPublicList(loadCtx, filter, key, field)
+	})
+	select {
+	case <-ctx.Done():
+		return videoPage{}, ctx.Err()
+	case loaded := <-result:
+		if loaded.Err != nil {
+			return videoPage{}, loaded.Err
+		}
+		return loaded.Val.(videoPage), nil
+	}
+}
+
+func publicListKey(categoryID int32) string {
+	return fmt.Sprintf("video:list:first:{%d}", categoryID)
+}
+
+func (s *Service) cachedPublicList(ctx context.Context, filter listFilter, key, field string) (videoPage, error) {
+	var page videoPage
+	data, err := s.store.redis.HGet(ctx, key, field).Bytes()
+	if err == nil {
+		err = json.Unmarshal(data, &page)
+	}
+	s.metrics.RecordCacheLookup("video_list", err == nil)
+	if err == nil {
+		return page, nil
+	}
+	if !errors.Is(err, redis.Nil) {
+		s.logger.WarnContext(ctx, "读取公共首屏缓存", "key", key, "field", field, "error", err)
+	}
+	page, err = s.queryList(ctx, filter)
+	if err != nil {
+		return videoPage{}, err
+	}
+	payload, err := json.Marshal(page)
+	if err == nil {
+		// 排序和页大小各自过期，同一分区的首屏可通过一次删除失效。
+		_, err = s.store.redis.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+			pipe.HSet(ctx, key, field, payload)
+			pipe.HExpire(ctx, key, 15*time.Second, field)
+			return nil
+		})
+	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "写入公共首屏缓存", "key", key, "field", field, "error", err)
+	}
+	return page, nil
+}
+
+func (s *Service) invalidatePublicLists(ctx context.Context, before, after video) {
+	if before.Status != statusPublished && after.Status != statusPublished {
+		return
+	}
+	keys := []string{publicListKey(0)}
+	if before.Status == statusPublished && before.CategoryID != nil {
+		keys = append(keys, publicListKey(*before.CategoryID))
+	}
+	if after.Status == statusPublished && after.CategoryID != nil &&
+		(before.Status != statusPublished || before.CategoryID == nil || *after.CategoryID != *before.CategoryID) {
+		keys = append(keys, publicListKey(*after.CategoryID))
+	}
+	// 删除失败时，旧首屏仍按字段有效期过期。
+	if err := s.store.redis.Del(ctx, keys...).Err(); err != nil {
+		s.logger.WarnContext(ctx, "删除公共首屏缓存", "error", err)
+	}
+}
+
+func (s *Service) queryList(ctx context.Context, filter listFilter) (videoPage, error) {
 	var rows []video
 	var total int64
 	var err error
@@ -165,6 +242,7 @@ func (s *Service) publicDetail(ctx context.Context, code string) (*videoDetail, 
 	if err != nil && !errors.Is(err, redis.Nil) {
 		return nil, err
 	}
+	s.metrics.RecordCacheLookup("video_detail", err == nil)
 	if err == nil {
 		var detail *videoDetail
 		if err := json.Unmarshal([]byte(data), &detail); err != nil {

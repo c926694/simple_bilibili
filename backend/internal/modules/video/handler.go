@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"simple_bilibili/backend/internal/infra/sensitive"
 	"simple_bilibili/backend/internal/middleware"
 	"simple_bilibili/backend/internal/pkg/errcode"
 	"simple_bilibili/backend/internal/pkg/pagination"
@@ -209,6 +210,7 @@ func validateDraft(input *draftInput, create bool) bool {
 		if *input.Title == "" || utf8.RuneCountInString(*input.Title) > 128 {
 			return false
 		}
+		*input.Title = sensitive.Mask(*input.Title)
 	}
 	if input.UploadTaskID != nil {
 		if !create || *input.UploadTaskID <= 0 || input.Parts != nil {
@@ -224,6 +226,9 @@ func validateDraft(input *draftInput, create bool) bool {
 		(input.Description != nil && utf8.RuneCountInString(*input.Description) > 2000) ||
 		(input.CoverURL != nil && utf8.RuneCountInString(*input.CoverURL) > 512) {
 		return false
+	}
+	if input.Description != nil {
+		*input.Description = sensitive.Mask(*input.Description)
 	}
 	if input.Tags != nil {
 		if len(*input.Tags) > 10 {

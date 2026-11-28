@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/bits"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -24,8 +25,39 @@ type checkinResponse struct {
 	RewardCoins    int    `json:"reward_coins,omitempty"`
 }
 
+var shanghaiLocation = sync.OnceValues(func() (*time.Location, error) {
+	return time.LoadLocation("Asia/Shanghai")
+})
+
+type dailyCheckins struct {
+	mu    sync.RWMutex
+	date  string
+	users map[int64]struct{}
+}
+
+func (d *dailyCheckins) contains(date string, userID int64) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	_, exists := d.users[userID]
+	return d.date == date && exists
+}
+
+func (d *dailyCheckins) remember(date string, userID int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// 跨日时保留当天记录，前一天启动的请求仍可能在午夜后返回。
+	if date < d.date {
+		return
+	}
+	if date != d.date {
+		d.date = date
+		d.users = make(map[int64]struct{})
+	}
+	d.users[userID] = struct{}{}
+}
+
 func shanghaiNow() (time.Time, error) {
-	location, err := time.LoadLocation("Asia/Shanghai")
+	location, err := shanghaiLocation()
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -57,13 +89,20 @@ func (s *Service) EnsureDailyCheckin(ctx context.Context, userID int64) (justChe
 	if err != nil {
 		return false, 0, err
 	}
+	date := day.Format("2006-01-02")
+	if s.dailyCheckins.contains(date, userID) {
+		return false, 0, nil
+	}
 	month := monthStart(day)
 	key := bitmapKey(userID, month)
 	offset := int64(day.Day() - 1)
 	bit, err := s.store.redis.GetBit(ctx, key, offset).Result()
-	if err != nil || bit == 1 {
-		// 已签到直接使用位图，余额仅在本次发放奖励时返回。
+	if err != nil {
 		return false, 0, err
+	}
+	if bit == 1 {
+		s.dailyCheckins.remember(date, userID)
+		return false, 0, nil
 	}
 
 	// 缺键时先恢复当月记录，再判定是否需要发放奖励。
@@ -71,15 +110,19 @@ func (s *Service) EnsureDailyCheckin(ctx context.Context, userID int64) (justChe
 		return false, 0, err
 	}
 	bit, err = s.store.redis.GetBit(ctx, key, offset).Result()
-	if err != nil || bit == 1 {
+	if err != nil {
 		return false, 0, err
+	}
+	if bit == 1 {
+		s.dailyCheckins.remember(date, userID)
+		return false, 0, nil
 	}
 
 	err = tx.WithTx(ctx, s.store.db, func(ctx context.Context) error {
 		// 唯一日期记录负责去重，签到与奖励在同一事务提交。
 		res, err := tx.Executor(ctx, s.store.db).ExecContext(ctx,
 			"INSERT IGNORE INTO user_checkin (id,user_id,checkin_date,reward_coins) VALUES (?,?,?,1)",
-			s.ids.Next(), userID, day.Format("2006-01-02"))
+			s.ids.Next(), userID, date)
 		if err != nil {
 			return err
 		}
@@ -107,6 +150,7 @@ func (s *Service) EnsureDailyCheckin(ctx context.Context, userID int64) (justChe
 	if err != nil {
 		return false, 0, err
 	}
+	s.dailyCheckins.remember(date, userID)
 	return justCheckedIn, balance, nil
 }
 

@@ -16,14 +16,15 @@ import (
 )
 
 type Service struct {
-	users     *user.Service
-	videos    *video.Service
-	store     *Store
-	publisher *rocketmq.Producer
-	behavior  *mq.BehaviorPublisher
-	ids       *snowflake.Generator
-	logger    *slog.Logger
-	wake      chan struct{}
+	users         *user.Service
+	videos        *video.Service
+	store         *Store
+	publisher     *rocketmq.Producer
+	behavior      *mq.BehaviorPublisher
+	ids           *snowflake.Generator
+	logger        *slog.Logger
+	wake          chan struct{}
+	dailyCheckins dailyCheckins
 }
 
 func NewService(users *user.Service, videos *video.Service, store *Store, publisher *rocketmq.Producer, behavior *mq.BehaviorPublisher, ids *snowflake.Generator, logger *slog.Logger) *Service {

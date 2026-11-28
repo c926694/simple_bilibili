@@ -18,7 +18,7 @@ import (
 
 func (s *Service) RunStatSync(ctx context.Context, cfg config.RocketMQ) error {
 	client, err := rocketmq.NewPullConsumer(ctx, cfg, mq.VideoStatSyncConsumerGroup,
-		rocketmq.WithPullConsumeFromWhere(rocketmq.ConsumeFromFirstOffset))
+		rocketmq.WithPullConsumeFromWhere(rocketmq.ConsumeFromFirstOffset), rocketmq.WithPullMetrics(s.metrics))
 	if err != nil {
 		return err
 	}
@@ -43,7 +43,7 @@ func (s *Service) consumeStatBatch(ctx context.Context, batch []rocketmq.Message
 			return err
 		}
 		// 重投即使已经写入统计，也重新失效缓存，补齐此前未完成的刷新。
-		if err := s.invalidate(ctx, bvid); err != nil {
+		if err := s.invalidate(ctx, bvid, event.VideoID); err != nil {
 			return err
 		}
 	}

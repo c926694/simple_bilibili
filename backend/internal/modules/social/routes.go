@@ -2,9 +2,9 @@ package social
 
 import "github.com/gin-gonic/gin"
 
-func RegisterRoutes(group *gin.RouterGroup, h *Handler, auth, optionalAuth, limit gin.HandlerFunc) {
-	group.POST("/users/:id/follow", auth, h.follow(true))
-	group.DELETE("/users/:id/follow", auth, h.follow(false))
+func RegisterRoutes(group *gin.RouterGroup, h *Handler, auth, optionalAuth, limit, writeLimit gin.HandlerFunc) {
+	group.POST("/users/:id/follow", auth, writeLimit, h.follow(true))
+	group.DELETE("/users/:id/follow", auth, writeLimit, h.follow(false))
 	group.GET("/users/:id/follow-status", optionalAuth, h.followStatus)
 	group.GET("/users/:id/following", optionalAuth, h.followList(false))
 	group.GET("/users/:id/followers", optionalAuth, h.followList(true))

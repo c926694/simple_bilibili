@@ -61,13 +61,13 @@ func (s *Service) Create(ctx context.Context, authorID int64, input draftInput) 
 		return videoDetail{}, err
 	}
 	// 数据库已保存待投递的分 P，提交后再发送消息。
-	return s.finishWrite(ctx, row, parts)
+	return s.finishWrite(ctx, video{}, row, parts)
 }
 
 func (s *Service) Edit(ctx context.Context, authorID int64, code string, input draftInput) (videoDetail, error) {
-	var row video
+	var previous, row video
 	var parts []part
-	var oldCover, promotedCoverKey string
+	var promotedCoverKey string
 	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		// 编辑与转码状态更新使用同一稿件行锁。
 		var err error
@@ -78,8 +78,7 @@ func (s *Service) Edit(ctx context.Context, authorID int64, code string, input d
 		if row.Status == statusWithdrawn {
 			return errcode.InvalidVideoState
 		}
-		previous := row
-		oldCover = row.CoverURL
+		previous = row
 		// 更新提交的字段并核验新的分区、封面。
 		promotedCoverKey, err = s.applyMetadata(ctx, &row, input)
 		if err != nil {
@@ -112,7 +111,7 @@ func (s *Service) Edit(ctx context.Context, authorID int64, code string, input d
 		}
 		return videoDetail{}, err
 	}
-	if oldCover != "" && oldCover != row.CoverURL {
+	if oldCover := previous.CoverURL; oldCover != "" && oldCover != row.CoverURL {
 		if oldKey, ok := media.PublicImageKey("covers", oldCover); ok {
 			if refs, refErr := s.store.countCoverRefs(ctx, oldCover); refErr == nil && refs == 0 {
 				s.removeCoverQuietly(ctx, oldKey, "删除旧封面失败")
@@ -120,16 +119,18 @@ func (s *Service) Edit(ctx context.Context, authorID int64, code string, input d
 		}
 	}
 	// 完成数据库更新后失效公开详情，并发送新增分 P 的任务。
-	return s.finishWrite(ctx, row, parts)
+	return s.finishWrite(ctx, previous, row, parts)
 }
 
 func (s *Service) Withdraw(ctx context.Context, authorID int64, code string) error {
+	var previous video
 	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		// 按稿件归属加锁，提交后后台任务也不能改变下架状态。
 		row, err := s.ownedVideo(ctx, authorID, code)
 		if err != nil {
 			return err
 		}
+		previous = row
 		if row.Status == statusWithdrawn {
 			return nil
 		}
@@ -142,11 +143,12 @@ func (s *Service) Withdraw(ctx context.Context, authorID int64, code string) err
 	if err != nil {
 		return err
 	}
-	return s.invalidate(ctx, code)
+	s.invalidatePublicLists(ctx, previous, video{})
+	return s.invalidate(ctx, code, previous.ID)
 }
 
 func (s *Service) Retry(ctx context.Context, authorID int64, code string, partID int64) (videoDetail, error) {
-	var row video
+	var previous, row video
 	var p part
 	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
 		// 仅作者可以重新安排本稿件中已失败的分 P。
@@ -170,6 +172,7 @@ func (s *Service) Retry(ctx context.Context, authorID int64, code string, partID
 		if err := s.store.schedulePart(ctx, p); err != nil {
 			return err
 		}
+		previous = row
 		row.Status = statusTranscoding
 		return s.store.updateVideoState(ctx, row)
 	})
@@ -177,10 +180,10 @@ func (s *Service) Retry(ctx context.Context, authorID int64, code string, partID
 		return videoDetail{}, err
 	}
 	// 新消息使用新的任务标识，已过期的消息不会领取分 P。
-	return s.finishWrite(ctx, row, []part{p})
+	return s.finishWrite(ctx, previous, row, []part{p})
 }
 
-func (s *Service) finishWrite(ctx context.Context, row video, parts []part) (videoDetail, error) {
+func (s *Service) finishWrite(ctx context.Context, previous, row video, parts []part) (videoDetail, error) {
 	if row.CoverURL != "" && row.CoverThumbURL == "" && s.ffmpeg != nil {
 		if thumbURL, err := s.ensureCoverThumbnail(ctx, row); err != nil {
 			s.logger.WarnContext(ctx, "生成封面缩略图失败", "video_id", row.ID, "error", err)
@@ -188,7 +191,8 @@ func (s *Service) finishWrite(ctx context.Context, row video, parts []part) (vid
 			row.CoverThumbURL = thumbURL
 		}
 	}
-	if err := s.invalidate(ctx, row.BVID); err != nil {
+	s.invalidatePublicLists(ctx, previous, row)
+	if err := s.invalidate(ctx, row.BVID, row.ID); err != nil {
 		return videoDetail{}, err
 	}
 	for _, p := range parts {
@@ -236,6 +240,9 @@ func (s *Service) ensureCoverThumbnail(ctx context.Context, row video) (string, 
 	}
 	thumbURL := "/storage/" + thumbKey
 	if err := s.store.setCoverThumb(ctx, row.ID, row.CoverURL, thumbURL); err != nil {
+		return "", err
+	}
+	if err := s.invalidate(ctx, row.BVID, row.ID); err != nil {
 		return "", err
 	}
 	return thumbURL, nil

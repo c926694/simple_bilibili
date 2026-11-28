@@ -7,6 +7,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"simple_bilibili/backend/internal/config"
+	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/infra/minio"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/modules/comment"
@@ -34,14 +35,14 @@ type Modules struct {
 	Recommend   *recommend.Service
 }
 
-func NewModules(db *sqlx.DB, client *redis.Client, objects *minio.Client, publisher *rocketmq.Producer, behavior *mq.BehaviorPublisher, tokens *jwt.Manager, ids *snowflake.Generator, logger *slog.Logger, hub *ws.Hub, uploadCfg config.Upload, socialCfg config.Social) Modules {
+func NewModules(db *sqlx.DB, client *redis.Client, objects *minio.Client, publisher *rocketmq.Producer, behavior *mq.BehaviorPublisher, tokens *jwt.Manager, ids *snowflake.Generator, logger *slog.Logger, hub *ws.Hub, recorder *metrics.Recorder, uploadCfg config.Upload, socialCfg config.Social) Modules {
 	users := user.NewService(user.NewStore(db, client), objects, tokens, ids, logger)
 	uploads := upload.NewService(upload.NewStore(db), objects, client, ids, logger, upload.CleanupConfig{
 		Interval:  uploadCfg.CleanupInterval,
 		ExpireAge: uploadCfg.TaskExpireAfter,
 		BatchSize: uploadCfg.CleanupBatchSize,
 	})
-	videos := video.NewService(video.NewStore(db, client), users, uploads, objects, publisher, ids, logger)
+	videos := video.NewService(video.NewStore(db, client), users, uploads, objects, publisher, ids, logger, recorder)
 	comments := comment.NewService(users, videos, comment.NewStore(db), publisher, ids, logger)
 
 	return Modules{
@@ -52,6 +53,6 @@ func NewModules(db *sqlx.DB, client *redis.Client, objects *minio.Client, publis
 		Comment:     comments,
 		Interaction: interaction.NewService(users, videos, interaction.NewStore(db, client), publisher, behavior, ids, logger),
 		Social:      social.NewService(users, videos, comments, social.NewStore(db, client), objects, publisher, ids, logger, socialCfg.FanoutThreshold),
-		Recommend:   recommend.NewService(videos, recommend.NewStore(db, client), behavior, logger),
+		Recommend:   recommend.NewService(videos, recommend.NewStore(db, client), behavior, logger, recorder),
 	}
 }

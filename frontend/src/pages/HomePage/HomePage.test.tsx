@@ -176,4 +176,53 @@ describe('HomePage 游标分页加载更多', () => {
       .filter((u) => u.includes('sort=hot'))[0]
     expect(hotUrl).not.toContain('cursor=')
   })
+
+  it('拦截轮播图中的 javascript 协议链接并回退至首页', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url === '/api/v1/categories') {
+        return jsonResponse({ code: 0, data: [], msg: 'ok' })
+      }
+      if (url === '/api/v1/home/banners') {
+        return jsonResponse({
+          code: 0,
+          data: [
+            {
+              id: '1',
+              title: '异常协议轮播',
+              image_url: '/storage/covers/1/banner.jpg',
+              link_url: 'javascript:alert(1)',
+              sort_order: 1,
+            },
+          ],
+          msg: 'ok',
+        })
+      }
+      if (url.startsWith('/api/v1/recommendations/feed')) {
+        return jsonResponse({ code: 0, data: { items: [], page_size: 6 }, msg: 'ok' })
+      }
+      if (url.startsWith('/api/v1/videos?')) {
+        return jsonResponse({
+          code: 0,
+          data: { items: [], total: 0, page_size: 15, next_cursor: '', has_more: false },
+          msg: 'ok',
+        })
+      }
+      return jsonResponse({ code: 10004, data: null, msg: 'not found' })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <AuthProvider>
+          <HomePage />
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    const bannerLinks = await screen.findAllByRole('link', { name: '异常协议轮播' })
+    expect(bannerLinks.length).toBeGreaterThanOrEqual(1)
+    for (const link of bannerLinks) {
+      expect(link).toHaveAttribute('href', '/')
+    }
+  })
 })

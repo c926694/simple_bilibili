@@ -24,6 +24,7 @@ func TestMigrateIntegration(t *testing.T) {
 		Addr: addr, User: os.Getenv("BILIBILI_MIGRATION_TEST_MYSQL_USER"),
 		Password: os.Getenv("BILIBILI_MIGRATION_TEST_MYSQL_PASSWORD"),
 		Database: os.Getenv("BILIBILI_MIGRATION_TEST_MYSQL_DATABASE"), ConnectTimeout: 5 * time.Second,
+		MaxOpenConns: 4, MaxIdleConns: 6, ConnMaxLifetime: 15 * time.Minute, ConnMaxIdleTime: 5 * time.Minute,
 	}
 	if !strings.HasSuffix(cfg.Database, "_test") {
 		t.Fatal("迁移测试要求数据库名称以 _test 结尾")
@@ -37,6 +38,25 @@ func TestMigrateIntegration(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var connections []*sql.Conn
+	for range cfg.MaxOpenConns {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		connections = append(connections, conn)
+	}
+	for _, conn := range connections {
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stats := db.Stats(); stats.MaxOpenConnections != 4 || stats.Idle != 4 || stats.InUse != 0 {
+		t.Fatalf("连接池上限或空闲连接数不符 %+v", stats)
+	}
 	var initial int
 	if err := db.GetContext(t.Context(), &initial, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE()"); err != nil {
 		t.Fatal(err)
@@ -84,8 +104,8 @@ func TestMigrateIntegration(t *testing.T) {
 	if err := db.SelectContext(t.Context(), &comments, "SELECT COLUMN_COMMENT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"); err != nil {
 		t.Fatal(err)
 	}
-	if len(comments) != 207 {
-		t.Fatalf("迁移生成了 %d 个字段，期望 207 个", len(comments))
+	if len(comments) != 210 {
+		t.Fatalf("迁移生成了 %d 个字段，期望 210 个", len(comments))
 	}
 	for _, comment := range comments {
 		if !strings.ContainsFunc(comment, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
@@ -97,7 +117,7 @@ func TestMigrateIntegration(t *testing.T) {
 	if err := db.SelectContext(t.Context(), &applied, "SELECT version FROM schema_migrations"); err != nil {
 		t.Fatal(err)
 	}
-	versions := []string{"0001_init_schema.up.sql", "0002_seed_categories.up.sql", "0003_video_transcode_dispatch.up.sql", "0004_danmaku_stat_delivery.up.sql", "0005_interaction_checkin_outbox.up.sql", "0006_upload_cleanup_indexes.up.sql", "0007_comment_stat_outbox.up.sql", "0008_social_outbox.up.sql"}
+	versions := []string{"0001_init_schema.up.sql", "0002_seed_categories.up.sql", "0003_video_transcode_dispatch.up.sql", "0004_danmaku_stat_delivery.up.sql", "0005_interaction_checkin_outbox.up.sql", "0006_upload_cleanup_indexes.up.sql", "0007_comment_stat_outbox.up.sql", "0008_social_outbox.up.sql", "0009_hls_abr_and_cover_thumb.up.sql"}
 	if !slices.Equal(applied, versions) {
 		t.Fatalf("迁移版本为 %v", applied)
 	}

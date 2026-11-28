@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"simple_bilibili/backend/internal/infra/ffmpeg"
+	"simple_bilibili/backend/internal/infra/metrics"
 	"simple_bilibili/backend/internal/infra/minio"
 	"simple_bilibili/backend/internal/infra/rocketmq"
 	"simple_bilibili/backend/internal/modules/upload"
@@ -23,13 +24,15 @@ type Service struct {
 	publisher   *rocketmq.Producer
 	ids         *snowflake.Generator
 	logger      *slog.Logger
+	metrics     *metrics.Recorder
 	ffmpeg      *ffmpeg.Client
 	workDir     string
 	detailLoads singleflight.Group
+	listLoads   singleflight.Group
 }
 
-func NewService(store *Store, users *user.Service, uploads *upload.Service, objects *minio.Client, publisher *rocketmq.Producer, ids *snowflake.Generator, logger *slog.Logger) *Service {
-	return &Service{store: store, users: users, uploads: uploads, objects: objects, publisher: publisher, ids: ids, logger: logger}
+func NewService(store *Store, users *user.Service, uploads *upload.Service, objects *minio.Client, publisher *rocketmq.Producer, ids *snowflake.Generator, logger *slog.Logger, recorder *metrics.Recorder) *Service {
+	return &Service{store: store, users: users, uploads: uploads, objects: objects, publisher: publisher, ids: ids, logger: logger, metrics: recorder}
 }
 
 func (s *Service) DetailsByIDs(ctx context.Context, ids []int64) ([]Detail, error) {
