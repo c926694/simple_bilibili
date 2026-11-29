@@ -158,31 +158,16 @@ services:
     networks:
       - network
 
-  canal-user-init:
-    image: mysql:8.4
-    profiles: [cdc]
-    depends_on:
-      mysql:
-        condition: service_healthy
-    entrypoint: ["sh", "/init-user.sh"]
-    environment:
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-simple_bilibili}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_password}
-      CANAL_MYSQL_PASSWORD: ${CANAL_MYSQL_PASSWORD:-local_canal_password}
-    volumes:
-      - ./canal/init-user.sh:/init-user.sh:ro
-    networks:
-      - network
-
   canal:
     image: canal/canal-server:v1.1.8
+    container_name: simple_bilibili-canal
     profiles: [cdc]
     restart: unless-stopped
     depends_on:
       backend:
         condition: service_healthy
-      canal-user-init:
-        condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
       rmq-topic-init:
         condition: service_completed_successfully
     environment:

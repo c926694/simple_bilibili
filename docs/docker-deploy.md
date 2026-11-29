@@ -47,7 +47,19 @@
 
 ### 3.4 Canal 视频缓存失效
 
-使用 `docker compose -f docker/docker-compose.yml --profile cdc up -d --build` 启动包含 Canal 1.1.8 的服务。可通过 `CANAL_MYSQL_PASSWORD` 设置订阅账号密码。初始化服务为 `canal` 账号授予复制权限及业务库读取权限。MySQL 以 `ROW` 格式记录完整行，Canal 将 `video` 和 `video_part` 的变更发送至 `video_cache_change_topic`。Worker 只删除受影响视频的详情和摘要键。
+首次启用 Canal 或更新订阅密码时，在 MySQL 容器内执行账号配置。自定义密码时，在执行以下命令前导出 `CANAL_MYSQL_PASSWORD`，供配置脚本和 Canal 共同使用。
+
+```bash
+docker compose -f docker/docker-compose.yml up -d --wait mysql
+docker compose -f docker/docker-compose.yml exec -T \
+  -e CANAL_MYSQL_PASSWORD="${CANAL_MYSQL_PASSWORD:-local_canal_password}" \
+  mysql sh -s < docker/canal/init-user.sh
+docker compose -f docker/docker-compose.yml --profile cdc up -d --build --wait
+```
+
+脚本为 `canal` 账号授予复制权限及业务库读取权限，账号保存在 MySQL 数据卷。MySQL 以 `ROW` 格式记录完整行，Canal 将 `video` 和 `video_part` 的变更发送至 `video_cache_change_topic`。Worker 只删除受影响视频的详情和摘要键。
+
+压测环境启用 `cdc` 时，同样在测试 MySQL 容器内配置账号。使用 `backend/cmd/loadtest/compose.yaml`，将 `CANAL_MYSQL_PASSWORD` 设为 `loadtest_canal_password`，创建 RocketMQ Topic 后再启动 `canal`。
 
 `canal_position` 保存 Canal 的消费位置。检查订阅可执行 `docker compose -f docker/docker-compose.yml --profile cdc exec canal tail -n 40 /home/admin/canal-server/logs/example/example.log`。
 
