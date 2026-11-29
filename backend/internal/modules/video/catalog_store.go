@@ -12,7 +12,7 @@ import (
 	"simple_bilibili/backend/internal/pkg/tx"
 )
 
-const videoColumns = "id, bv_id, author_id, category_id, title, COALESCE(description, '') AS description, cover_url, cover_thumb_url, duration_sec, status, published_at, created_at"
+const videoColumns = "id, bv_id, author_id, category_id, title, COALESCE(description, '') AS description, cover_url, cover_thumb_url, duration_sec, status, published_at, scheduled_publish_at, created_at"
 const statColumns = "video_id, play_count, danmaku_count, like_count, coin_count, favorite_count, share_count, comment_count, hot_score"
 const partColumns = "id, video_id, part_index, title, duration_sec, raw_object_key, hls_master_url, hls_1080p_url, hls_720p_url, hls_480p_url, hls_360p_url, transcode_status, transcode_job_id, transcode_attempt, transcode_dispatch_at, transcode_lease_until"
 
@@ -131,6 +131,12 @@ func (s *Store) matchingIDs(ctx context.Context, f listFilter) ([]int64, error) 
 func (s *Store) listByIDs(ctx context.Context, ids []int64) ([]video, error) {
 	rows := []video{}
 	err := s.selectByIDs(ctx, &rows, "SELECT "+videoColumns+" FROM video WHERE id IN (?)", ids)
+	return rows, err
+}
+
+func (s *Store) videoCodesByIDs(ctx context.Context, ids []int64) ([]video, error) {
+	var rows []video
+	err := s.selectByIDs(ctx, &rows, "SELECT id,bv_id FROM video WHERE id IN (?)", ids)
 	return rows, err
 }
 

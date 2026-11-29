@@ -113,7 +113,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "go_goroutines{job=\"simple_bilibili_backend\"}",
+          "expr": "sum(go_goroutines{job=\"simple_bilibili_backend\"})",
           "refId": "A"
         }
       ],
@@ -138,7 +138,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "go_sql_in_use_connections{db_name=\"simple_bilibili\"}",
+          "expr": "sum(go_sql_in_use_connections{db_name=\"simple_bilibili\"})",
           "refId": "A"
         }
       ],
@@ -244,17 +244,17 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "bilibili_ws_connections_active",
+          "expr": "bilibili_ws_connections_active{service=\"simple_bilibili-backend\"}",
           "legendFormat": "活跃连接",
           "refId": "A"
         },
         {
-          "expr": "bilibili_ws_rooms_active",
+          "expr": "bilibili_ws_rooms_active{service=\"simple_bilibili-backend\"}",
           "legendFormat": "活跃房间",
           "refId": "B"
         },
         {
-          "expr": "rate(bilibili_ws_danmaku_broadcast_total[1m])",
+          "expr": "rate(bilibili_ws_danmaku_broadcast_total{service=\"simple_bilibili-backend\"}[1m])",
           "legendFormat": "弹幕广播/秒",
           "refId": "C"
         }
@@ -307,17 +307,17 @@
       "targets": [
         {
           "expr": "go_sql_open_connections{db_name=\"simple_bilibili\"}",
-          "legendFormat": "已打开连接",
+          "legendFormat": "{{service}} 已打开连接",
           "refId": "A"
         },
         {
           "expr": "go_sql_in_use_connections{db_name=\"simple_bilibili\"}",
-          "legendFormat": "在用连接",
+          "legendFormat": "{{service}} 在用连接",
           "refId": "B"
         },
         {
           "expr": "go_sql_idle_connections{db_name=\"simple_bilibili\"}",
-          "legendFormat": "空闲连接",
+          "legendFormat": "{{service}} 空闲连接",
           "refId": "C"
         }
       ]
@@ -331,12 +331,12 @@
       "targets": [
         {
           "expr": "go_memstats_alloc_bytes{job=\"simple_bilibili_backend\"}",
-          "legendFormat": "Alloc",
+          "legendFormat": "{{service}} Alloc",
           "refId": "A"
         },
         {
           "expr": "go_memstats_heap_inuse_bytes{job=\"simple_bilibili_backend\"}",
-          "legendFormat": "HeapInuse",
+          "legendFormat": "{{service}} HeapInuse",
           "refId": "B"
         }
       ],
@@ -355,12 +355,12 @@
       "targets": [
         {
           "expr": "rate(go_sql_max_idle_closed_total{db_name=\"simple_bilibili\"}[1m])",
-          "legendFormat": "空闲上限关闭/秒",
+          "legendFormat": "{{service}} 空闲上限关闭/秒",
           "refId": "A"
         },
         {
           "expr": "rate(go_sql_wait_count_total{db_name=\"simple_bilibili\"}[1m])",
-          "legendFormat": "等待连接/秒",
+          "legendFormat": "{{service}} 等待连接/秒",
           "refId": "B"
         }
       ],

@@ -101,6 +101,14 @@ export const videoApi = {
     })
   },
 
+  updatePublication(bvid: string, action: 'schedule' | 'cancel' | 'publish', scheduled_publish_at?: string): Promise<VideoDetail> {
+    return apiRequest<VideoDetail>(`/api/v1/videos/${encodeURIComponent(bvid)}/publication`, {
+      method: 'PUT',
+      body: { action, scheduled_publish_at },
+      auth: true,
+    })
+  },
+
   deleteVideo(bvid: string): Promise<null> {
     return apiRequest<null>(`/api/v1/videos/${encodeURIComponent(bvid)}`, {
       method: 'DELETE',

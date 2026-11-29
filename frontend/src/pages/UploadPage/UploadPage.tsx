@@ -24,6 +24,11 @@ const ALLOWED_COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif
 const MAX_COVER_BYTES = 5 * 1024 * 1024
 const MANAGE_PAGE_SIZE = 30
 
+function localDateTime(iso: string): string {
+  const date = new Date(iso)
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
 function appendUniqueDetails(prev: VideoDetail[], incoming: VideoDetail[]): VideoDetail[] {
   const seen = new Set(prev.map((item) => item.bv_id))
   const merged = [...prev]
@@ -88,6 +93,9 @@ export function UploadPage() {
   const [uploadedFile, setUploadedFile] = useState<UploadedVideoFile | null>(null)
 
   const [title, setTitle] = useState('')
+  const [scheduled, setScheduled] = useState(false)
+  const [scheduledAt, setScheduledAt] = useState('')
+  const [publicationBusy, setPublicationBusy] = useState(false)
   const [categoryId, setCategoryId] = useState<number>(0)
   const [description, setDescription] = useState('')
   const [tags, setTags] = useState<string[]>([])
@@ -210,7 +218,7 @@ export function UploadPage() {
   }, [activeTab, user, loadMyVideos])
 
   // 若存在上传处理中的视频，每 3 秒静默轮询刷新状态
-  const hasProcessing = myVideos.some((item) => item.status === 1)
+  const hasProcessing = myVideos.some((item) => item.status === 1 || item.status === 6)
   useEffect(() => {
     if (activeTab !== 'manage' || !hasProcessing) {
       return
@@ -503,12 +511,15 @@ export function UploadPage() {
         cover_url: finalCoverUrl || undefined,
         tags,
         upload_task_id: uploadedFile.uploadTaskId,
+        scheduled_publish_at: scheduled ? new Date(scheduledAt).toISOString() : undefined,
       })
 
       setUploadedFile(null)
       setSelectedFile(null)
       setProgress(null)
       setTitle('')
+      setScheduled(false)
+      setScheduledAt('')
       setDescription('')
       setTags([])
       setTagInput('')
@@ -520,7 +531,9 @@ export function UploadPage() {
         text:
           created.status === 3
             ? `视频「${created.title}」已上传完成并上线！`
-            : `视频「${created.title}」已提交，正在完成上传处理...`,
+            : created.scheduled_publish_at
+              ? `已预约于 ${new Date(created.scheduled_publish_at).toLocaleString()} 发布`
+              : `视频「${created.title}」已提交，正在完成上传处理...`,
       })
       switchTab('manage')
       await loadMyVideos(false)
@@ -591,6 +604,19 @@ export function UploadPage() {
         type: 'error',
         text: err instanceof ApiError ? err.message : '下架视频失败',
       })
+    }
+  }
+
+  const updatePublication = async (video: VideoDetail, action: 'schedule' | 'cancel' | 'publish', date?: string) => {
+    setPublicationBusy(true)
+    try {
+      await videoApi.updatePublication(video.bv_id, action, date ? new Date(date).toISOString() : undefined)
+      setManageNotice({ type: 'success', text: action === 'schedule' ? '已保存预约' : action === 'cancel' ? '已取消预约，稿件已存为草稿' : '已提交发布' })
+      await loadMyVideos(false)
+    } catch (err) {
+      setManageNotice({ type: 'error', text: err instanceof ApiError ? err.message : '更新发布时间失败' })
+    } finally {
+      setPublicationBusy(false)
     }
   }
 
@@ -933,6 +959,22 @@ export function UploadPage() {
                   />
                 </div>
 
+                <div className="video-form__row">
+                  <span id="upload-timing-label" className="video-form__label">发布时间</span>
+                  <div className="upload-timing">
+                    <div className="upload-timing__options" role="group" aria-labelledby="upload-timing-label">
+                      <button type="button" className="upload-timing__option" aria-pressed={!scheduled}
+                        onClick={() => setScheduled(false)}>立即发布</button>
+                      <button type="button" className="upload-timing__option" aria-pressed={scheduled}
+                        onClick={() => setScheduled(true)}>定时发布</button>
+                    </div>
+                    {scheduled && <input id="scheduled-publish-input" type="datetime-local" className="upload-input"
+                      aria-label="预约发布时间" required min={localDateTime(new Date().toISOString())}
+                      max={localDateTime(new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString())}
+                      value={scheduledAt} onChange={(event) => setScheduledAt(event.target.value)} />}
+                  </div>
+                </div>
+
                 {submitNotice && (
                   <div
                     className={
@@ -968,6 +1010,8 @@ export function UploadPage() {
                     { value: '1', label: '上传中' },
                     { value: '3', label: '已上传完成' },
                     { value: '4', label: '上传失败' },
+                    { value: '6', label: '待发布' },
+                    { value: '0', label: '草稿' },
                   ].map((item) => (
                     <button
                       key={item.value}
@@ -1084,6 +1128,32 @@ export function UploadPage() {
                             </button>
                           </div>
                         </div>
+
+                        {[0, 1, 4, 6].includes(item.status) && (
+                          <form key={item.scheduled_publish_at ?? 'unscheduled'} className="manage-edit-panel manage-publication"
+                            onSubmit={(event) => {
+                              event.preventDefault()
+                              const date = new FormData(event.currentTarget).get('publication-date') as string
+                              void updatePublication(item, 'schedule', date)
+                            }}>
+                            <label>
+                              <span>预约发布时间</span>
+                              <input type="datetime-local" className="upload-input" name="publication-date" required
+                                min={localDateTime(new Date().toISOString())}
+                                max={localDateTime(new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString())}
+                                defaultValue={item.scheduled_publish_at ? localDateTime(item.scheduled_publish_at) : ''} />
+                            </label>
+                            <button className="upload-secondary-btn" disabled={publicationBusy}>保存预约</button>
+                            {item.scheduled_publish_at && (
+                              <button type="button" className="upload-secondary-btn" disabled={publicationBusy}
+                                onClick={() => void updatePublication(item, 'cancel')}>取消预约</button>
+                            )}
+                            {(item.status === 0 || item.scheduled_publish_at) && (
+                              <button type="button" className="upload-secondary-btn" disabled={publicationBusy}
+                                onClick={() => void updatePublication(item, 'publish')}>立即发布</button>
+                            )}
+                          </form>
+                        )}
 
                         {isEditing && (
                           <form className="manage-edit-panel" onSubmit={handleSaveEdit}>

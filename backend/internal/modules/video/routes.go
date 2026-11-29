@@ -12,6 +12,7 @@ func RegisterRoutes(router *gin.RouterGroup, h *Handler, auth, optionalAuth, sea
 	videos.GET("/:bvid", optionalAuth, h.detail)
 	videos.POST("", auth, h.create)
 	videos.PUT("/:bvid", auth, h.edit)
+	videos.PUT("/:bvid/publication", auth, h.publication)
 	videos.DELETE("/:bvid", auth, h.withdraw)
 	videos.POST("/:bvid/parts/:part_id/retry-transcode", auth, h.retry)
 }

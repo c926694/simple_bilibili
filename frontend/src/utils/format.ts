@@ -43,6 +43,8 @@ export function getVideoStatusMeta(status: number): {
       return { label: '上传失败', tone: 'red' }
     case 5:
       return { label: '已下架', tone: 'gray' }
+    case 6:
+      return { label: '待发布', tone: 'blue' }
     default:
       return { label: '草稿', tone: 'gray' }
   }

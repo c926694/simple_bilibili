@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
 
 	"simple_bilibili/backend/internal/infra/sensitive"
 	"simple_bilibili/backend/internal/middleware"
@@ -103,19 +102,6 @@ func (h *Handler) connect(c *gin.Context) {
 		return
 	}
 	h.service.hub.Serve(c.Writer, c.Request, id, c.GetInt64(middleware.UserIDKey))
-}
-
-func websocketCredentials(c *gin.Context) {
-	if c.GetHeader("Authorization") == "" {
-		// 浏览器通过子协议传递 Bearer，握手只确认 bilibili 子协议。
-		for _, protocol := range websocket.Subprotocols(c.Request) {
-			if token, ok := strings.CutPrefix(protocol, "bearer."); ok && token != "" {
-				c.Request.Header.Set("Authorization", "Bearer "+token)
-				break
-			}
-		}
-	}
-	c.Next()
 }
 
 func (h *Handler) respond(c *gin.Context, data any, err error) {

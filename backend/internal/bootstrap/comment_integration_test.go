@@ -108,7 +108,7 @@ func TestCommentIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- app.serveAPI(ctx, listener) }()
+	go func() { done <- app.serveAPIAndWorker(ctx, listener) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {

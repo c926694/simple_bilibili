@@ -73,7 +73,11 @@ func (s *Service) flushOutbox(ctx context.Context) error {
 					return err
 				}
 			} else {
-				if _, err := s.producer.PublishJSON(ctx, row.Topic, json.RawMessage(row.Payload), rocketmq.WithKeys(strconv.FormatInt(row.ID, 10))); err != nil {
+				opts := []rocketmq.SendOption{rocketmq.WithKeys(strconv.FormatInt(row.ID, 10))}
+				if row.DeliverAt != nil && row.DeliverAt.After(time.Now()) {
+					opts = append(opts, rocketmq.WithDeliverAt(*row.DeliverAt))
+				}
+				if _, err := s.producer.PublishJSON(ctx, row.Topic, json.RawMessage(row.Payload), opts...); err != nil {
 					return err
 				}
 			}

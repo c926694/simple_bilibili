@@ -38,6 +38,7 @@ type integrationVideo struct {
 	Status      int        `json:"status"`
 	Duration    int        `json:"duration_sec"`
 	PublishedAt *time.Time `json:"published_at"`
+	ScheduledAt *time.Time `json:"scheduled_publish_at"`
 	Tags        []string   `json:"tags"`
 	Author      struct {
 		ID       string `json:"id"`
@@ -169,7 +170,7 @@ func TestVideoIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- app.serveAPI(ctx, listener) }()
+	go func() { done <- app.serveAPIAndWorker(ctx, listener) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -435,6 +436,98 @@ func TestVideoIntegration(t *testing.T) {
 	verifyVideoCursors(t, c, app, access, userID, username, reused.BVID)
 	// 验证投稿封面从 tmp/ 转正、更换封面清理旧封面以及定时清理过期上传任务。
 	verifyCoverPromotionAndUploadCleanup(t, cfg, app, objects, c, access, userID, low)
+	t.Run("预约发布、改期与取消", func(t *testing.T) {
+		verifyScheduledPublication(t, c, app, access, cfg, probe, c.uploadVideoSample(t, access, "scheduled.mp4", low))
+	})
+}
+
+func verifyScheduledPublication(t *testing.T, c userIntegration, app *App, access string, cfg config.Config, probe, task string) {
+	t.Helper()
+	submit := func(title, task string, at time.Time) integrationVideo {
+		t.Helper()
+		var row integrationVideo
+		c.call(t, http.MethodPost, videosURL, access, map[string]any{
+			"title": title, "category_id": 1, "upload_task_id": task, "scheduled_publish_at": at,
+		}, 0, &row)
+		return row
+	}
+	action := func(row integrationVideo, kind string, at *time.Time, expected int) {
+		t.Helper()
+		var result integrationVideo
+		c.call(t, http.MethodPut, videosURL+"/"+row.BVID+"/publication", access,
+			map[string]any{"action": kind, "scheduled_publish_at": at}, 0, &result)
+		if result.Status != expected || (at != nil && (result.ScheduledAt == nil || !result.ScheduledAt.Equal(*at))) {
+			t.Fatalf("更新预约返回 %+v", result)
+		}
+	}
+	waitDispatched := func(row integrationVideo) {
+		t.Helper()
+		waitInteraction(t, func() bool {
+			var pending int
+			if err := app.db.GetContext(t.Context(), &pending,
+				"SELECT COUNT(*) FROM social_outbox WHERE topic = 'video_publish_topic' AND payload->>'$.video_id' = ?", row.ID); err != nil {
+				t.Fatal(err)
+			}
+			return pending == 0
+		})
+	}
+	checkPublished := func(row integrationVideo, at time.Time) {
+		t.Helper()
+		if row.PublishedAt == nil || row.PublishedAt.Add(time.Second).Before(at) || row.ScheduledAt != nil {
+			t.Fatalf("实际发布时间与预约不符: %+v，预约 %s", row, at)
+		}
+		waitInteraction(t, func() bool {
+			var count int
+			if err := app.db.GetContext(t.Context(), &count, "SELECT COUNT(*) FROM dynamic_post WHERE video_id = ?", row.ID); err != nil {
+				t.Fatal(err)
+			}
+			if count > 1 {
+				t.Fatalf("视频 %s 生成了 %d 条动态", row.BVID, count)
+			}
+			return count == 1
+		})
+		var page integrationVideoPage
+		c.call(t, http.MethodGet, videosURL+"?page_size=50&category_id=1", "", nil, 0, &page)
+		if !slices.ContainsFunc(page.Items, func(item integrationVideo) bool { return item.BVID == row.BVID }) {
+			t.Fatalf("公开列表缺少已发布稿件 %s", row.BVID)
+		}
+	}
+	at := time.Now().UTC().Truncate(time.Millisecond).Add(5 * time.Second)
+	changedAt := at.Add(5 * time.Second)
+	scheduled := submit("预约改期", task, at)
+	cancelled := submit("取消预约", task, at)
+	for _, row := range []integrationVideo{scheduled, cancelled} {
+		if row.Status != 6 || row.PublishedAt != nil {
+			t.Fatalf("复用转码产物的预约稿件状态为 %+v", row)
+		}
+		c.call(t, http.MethodGet, videosURL+"/"+row.BVID, "", nil, 20005, nil)
+		waitDispatched(row)
+	}
+	action(scheduled, "schedule", &changedAt, 6)
+	action(cancelled, "cancel", nil, 0)
+	time.Sleep(time.Until(at.Add(1500 * time.Millisecond)))
+	c.call(t, http.MethodGet, videosURL+"/"+scheduled.BVID, "", nil, 20005, nil)
+	c.call(t, http.MethodGet, videosURL+"/"+cancelled.BVID, "", nil, 20005, nil)
+	checkPublished(c.waitVideoState(t, scheduled.BVID, "", 3), changedAt)
+	action(cancelled, "publish", nil, 3)
+	checkPublished(c.waitVideoState(t, cancelled.BVID, "", 3), at)
+
+	lateTask := c.uploadVideoSample(t, access, "late.mp4", videoSample(t, cfg.FFmpeg.Binary, "640x360", true))
+	if err := os.Remove(cfg.FFmpeg.ProbeBinary); err != nil {
+		t.Fatal(err)
+	}
+	lateAt := time.Now().UTC().Add(3 * time.Second)
+	late := submit("转码晚于预约", lateTask, lateAt)
+	if late.Status != 1 || len(late.Parts) != 1 {
+		t.Fatalf("待转码预约稿件状态为 %+v", late)
+	}
+	waitTranscodeAttempt(t, app, late.Parts[0].ID, 1)
+	time.Sleep(time.Until(lateAt))
+	c.call(t, http.MethodGet, videosURL+"/"+late.BVID, "", nil, 20005, nil)
+	if err := os.Symlink(probe, cfg.FFmpeg.ProbeBinary); err != nil {
+		t.Fatal(err)
+	}
+	checkPublished(c.waitVideoState(t, late.BVID, "", 3), lateAt)
 }
 
 func verifyVideoCursors(t *testing.T, c userIntegration, app *App, access, userID, keyword, reused string) {

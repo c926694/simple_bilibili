@@ -503,3 +503,35 @@
     display: none;
   }
 }
+
+@media (max-width: 660px) {
+  .bili-topbar {
+    padding-inline: 12px;
+    gap: 8px;
+  }
+
+  .bili-search {
+    min-width: 0;
+    padding-left: 10px;
+  }
+
+  .bili-topbar__right {
+    position: relative;
+    gap: 8px;
+  }
+
+  .bili-user-entry {
+    position: static;
+  }
+
+  .bili-popover {
+    left: auto;
+    right: 0;
+    width: min(300px, calc(100vw - 24px));
+    transform: none;
+  }
+
+  .bili-upload-btn {
+    padding-inline: 10px;
+  }
+}

@@ -546,6 +546,9 @@ export function SpacePage() {
                 </div>
               ) : (
                 <div className="space-banner__actions">
+                  <Link to={`/messages?tab=private&peer=${profile.id}`} className="space-banner__btn space-banner__btn--ghost">
+                    私信
+                  </Link>
                   <FollowButton
                     targetUserId={profile.id}
                     fetchStatus

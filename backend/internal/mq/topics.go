@@ -8,6 +8,8 @@ const (
 	WatchHistorySyncTopic = "watch_history_sync_topic"
 	DynamicFanoutTopic    = "dynamic_fanout_topic"
 	NotificationTopic     = "notification_topic"
+	VideoPublishTopic     = "video_publish_topic"
+	VideoCacheChangeTopic = "video_cache_change_topic"
 )
 
 const (
@@ -25,4 +27,6 @@ const (
 	DynamicFanoutConsumerGroup    = "simple_bilibili_dynamic_fanout_consumer"
 	NotificationProducerGroup     = "simple_bilibili_notification_producer"
 	NotificationConsumerGroup     = "simple_bilibili_notification_consumer"
+	VideoPublishConsumerGroup     = "simple_bilibili_video_publish_consumer"
+	VideoCacheChangeConsumerGroup = "simple_bilibili_video_cache_change_consumer"
 )

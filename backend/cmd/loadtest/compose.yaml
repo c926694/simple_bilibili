@@ -2,6 +2,7 @@ name: simple-bilibili-loadtest
 services:
   mysql:
     image: mysql:8.4
+    command: ["--binlog-format=ROW", "--binlog-row-image=FULL"]
     environment:
       MYSQL_ROOT_PASSWORD: loadtest_root_password
       MYSQL_DATABASE: simple_bilibili_load_test
@@ -41,3 +42,38 @@ services:
       - ./broker.conf:/home/rocketmq/loadtest-broker.conf:ro
       - ./init-topics.sh:/home/rocketmq/loadtest-init-topics.sh:ro
     ports: ["127.0.0.1:41865:41865"]
+  canal-user-init:
+    image: mysql:8.4
+    profiles: [cdc]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    entrypoint: ["sh", "/init-user.sh"]
+    environment:
+      MYSQL_DATABASE: simple_bilibili_load_test
+      MYSQL_ROOT_PASSWORD: loadtest_root_password
+      CANAL_MYSQL_PASSWORD: loadtest_canal_password
+    volumes:
+      - ../../../docker/canal/init-user.sh:/init-user.sh:ro
+  canal:
+    image: canal/canal-server:v1.1.8
+    profiles: [cdc]
+    network_mode: service:broker
+    depends_on:
+      canal-user-init:
+        condition: service_completed_successfully
+    environment:
+      canal.serverMode: rocketMQ
+      canal.mq.flatMessage: "true"
+      rocketmq.namesrv.addr: namesrv:9876
+      canal.instance.master.address: mysql:3306
+      canal.instance.dbUsername: canal
+      canal.instance.tsdb.enable: "false"
+      canal.instance.dbPassword: loadtest_canal_password
+      canal.instance.filter.regex: 'simple_bilibili_load_test\.(video|video_part)'
+      canal.mq.topic: video_cache_change_topic
+    volumes:
+      - canal_position:/home/admin/canal-server/conf/example
+
+volumes:
+  canal_position:

@@ -5,6 +5,7 @@ app:
   trusted_proxies: []        # 允许声明客户端地址的代理 IP 或 CIDR
   mode: debug                 # Gin 运行模式，可选 debug、release、test
   http_addr: "127.0.0.1:8080" # HTTP 监听地址
+  worker_http_addr: "127.0.0.1:8081" # Worker 管理与监控监听地址
   shutdown_timeout: 10s       # 进程退出时等待连接关闭的时限
 
 mysql:

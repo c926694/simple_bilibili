@@ -14,7 +14,7 @@ func TestLoadExample(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if cfg.App.HTTPAddr != "127.0.0.1:8080" || cfg.App.ShutdownTimeout != 10*time.Second {
+	if cfg.App.HTTPAddr != "127.0.0.1:8080" || cfg.App.WorkerHTTPAddr != "127.0.0.1:8081" || cfg.App.ShutdownTimeout != 10*time.Second {
 		t.Errorf("app 配置值: %+v", cfg.App)
 	}
 	if cfg.MySQL.Database != "simple_bilibili" || cfg.MySQL.ConnectTimeout != 5*time.Second {
@@ -49,6 +49,7 @@ func TestLoadExample(t *testing.T) {
 
 func TestLoadEnvironmentOverrides(t *testing.T) {
 	t.Setenv("BILIBILI_APP_HTTP_ADDR", ":9001")
+	t.Setenv("BILIBILI_APP_WORKER_HTTP_ADDR", ":9002")
 	t.Setenv("BILIBILI_MYSQL_PASSWORD", "")
 	t.Setenv("BILIBILI_MYSQL_MAX_OPEN_CONNS", "32")
 	t.Setenv("BILIBILI_MYSQL_MAX_IDLE_CONNS", "24")
@@ -67,7 +68,7 @@ func TestLoadEnvironmentOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.App.HTTPAddr != ":9001" || cfg.MySQL.Password != "" || cfg.Redis.DB != 2 || !cfg.MinIO.Secure {
+	if cfg.App.HTTPAddr != ":9001" || cfg.App.WorkerHTTPAddr != ":9002" || cfg.MySQL.Password != "" || cfg.Redis.DB != 2 || !cfg.MinIO.Secure {
 		t.Error("app、mysql、redis 或 minio 环境变量覆盖失败")
 	}
 	if cfg.MySQL.MaxOpenConns != 32 || cfg.MySQL.MaxIdleConns != 24 ||

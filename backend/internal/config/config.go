@@ -37,6 +37,7 @@ type App struct {
 	TrustedProxies  []string      `mapstructure:"trusted_proxies" validate:"dive,ip|cidr"`
 	Mode            string        `mapstructure:"mode" validate:"oneof=debug release test"`
 	HTTPAddr        string        `mapstructure:"http_addr" validate:"listenaddr"`
+	WorkerHTTPAddr  string        `mapstructure:"worker_http_addr" validate:"listenaddr"`
 	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout" validate:"gt=0"`
 }
 
@@ -101,6 +102,7 @@ func Load(path string) (Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AllowEmptyEnv(true)
 	v.AutomaticEnv()
+	v.SetDefault("app.worker_http_addr", "127.0.0.1:8081")
 	v.SetDefault("mysql.max_open_conns", 60)
 	v.SetDefault("mysql.max_idle_conns", 60)
 	v.SetDefault("mysql.conn_max_lifetime", "15m")

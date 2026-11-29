@@ -50,12 +50,13 @@ type Hub struct {
 	metrics *metrics.Recorder
 	rooms   map[int64]*room
 	users   map[int64]map[*peer]struct{}
+	peers   map[*peer]struct{}
 	closed  bool
 	clients sync.WaitGroup
 }
 
 func NewHub(recorder *metrics.Recorder) *Hub {
-	return &Hub{metrics: recorder, rooms: make(map[int64]*room), users: make(map[int64]map[*peer]struct{})}
+	return &Hub{metrics: recorder, rooms: make(map[int64]*room), users: make(map[int64]map[*peer]struct{}), peers: make(map[*peer]struct{})}
 }
 
 func (h *Hub) Run(ctx context.Context) {
@@ -75,10 +76,8 @@ func (h *Hub) Run(ctx context.Context) {
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true
-	for _, room := range h.rooms {
-		for p := range room.peers {
-			h.removeLocked(p)
-		}
+	for p := range h.peers {
+		h.removeLocked(p)
 	}
 	h.mu.Unlock()
 	h.clients.Wait()
@@ -96,15 +95,19 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, videoID, userID int6
 		conn.Close()
 		return
 	}
-	active := h.rooms[videoID]
-	if active == nil {
-		active = &room{peers: make(map[*peer]struct{})}
-		h.rooms[videoID] = active
-		h.metrics.AddWSRooms(1)
+	h.peers[p] = struct{}{}
+	if videoID != 0 {
+		active := h.rooms[videoID]
+		if active == nil {
+			active = &room{peers: make(map[*peer]struct{})}
+			h.rooms[videoID] = active
+			h.metrics.AddWSRooms(1)
+		}
+		active.peers[p] = struct{}{}
+		active.dirty = true
+		p.out <- onlineCountFrame(len(active.peers))
 	}
-	active.peers[p] = struct{}{}
 	h.metrics.AddWSConnections(1)
-	active.dirty = true
 	if userID != 0 {
 		if h.users[userID] == nil {
 			h.users[userID] = make(map[*peer]struct{})
@@ -112,7 +115,6 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, videoID, userID int6
 		h.users[userID][p] = struct{}{}
 	}
 	h.clients.Add(1)
-	p.out <- onlineCountFrame(len(active.peers))
 	h.mu.Unlock()
 
 	done := make(chan struct{})
@@ -200,19 +202,18 @@ func (h *Hub) queueLocked(p *peer, payload []byte) {
 }
 
 func (h *Hub) removeLocked(p *peer) {
-	active := h.rooms[p.videoID]
-	if active == nil {
+	if _, exists := h.peers[p]; !exists {
 		return
 	}
-	if _, exists := active.peers[p]; !exists {
-		return
-	}
-	delete(active.peers, p)
+	delete(h.peers, p)
 	h.metrics.AddWSConnections(-1)
-	active.dirty = true
-	if len(active.peers) == 0 {
-		delete(h.rooms, p.videoID)
-		h.metrics.AddWSRooms(-1)
+	if active := h.rooms[p.videoID]; active != nil {
+		delete(active.peers, p)
+		active.dirty = true
+		if len(active.peers) == 0 {
+			delete(h.rooms, p.videoID)
+			h.metrics.AddWSRooms(-1)
+		}
 	}
 	if p.userID != 0 {
 		delete(h.users[p.userID], p)
@@ -245,10 +246,8 @@ func (h *Hub) read(p *peer) {
 			continue
 		}
 		h.mu.Lock()
-		if active := h.rooms[p.videoID]; active != nil {
-			if _, ok := active.peers[p]; ok {
-				h.queueLocked(p, []byte(`{"type":"pong","data":{}}`))
-			}
+		if _, ok := h.peers[p]; ok {
+			h.queueLocked(p, []byte(`{"type":"pong","data":{}}`))
 		}
 		h.mu.Unlock()
 	}

@@ -12,23 +12,35 @@ import (
 
 func (s *Store) insertVideo(ctx context.Context, row video) error {
 	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, `INSERT INTO video
-		(id,bv_id,author_id,category_id,title,description,cover_url,cover_thumb_url,duration_sec,status,published_at,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, row.ID, row.BVID, row.AuthorID, row.CategoryID, row.Title, row.Description, row.CoverURL, row.CoverThumbURL,
-		row.DurationSec, row.Status, row.PublishedAt, row.CreatedAt)
+		(id,bv_id,author_id,category_id,title,description,cover_url,cover_thumb_url,duration_sec,status,published_at,scheduled_publish_at,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, row.ID, row.BVID, row.AuthorID, row.CategoryID, row.Title, row.Description, row.CoverURL, row.CoverThumbURL,
+		row.DurationSec, row.Status, row.PublishedAt, row.ScheduledPublishAt, row.CreatedAt)
 	return err
 }
 
 func (s *Store) updateVideo(ctx context.Context, row video) error {
 	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, `UPDATE video SET category_id = ?, title = ?, description = ?,
-		cover_url = ?, cover_thumb_url = ?, duration_sec = ?, status = ?, published_at = ? WHERE id = ?`, row.CategoryID, row.Title, row.Description,
-		row.CoverURL, row.CoverThumbURL, row.DurationSec, row.Status, row.PublishedAt, row.ID)
+		cover_url = ?, cover_thumb_url = ?, duration_sec = ?, status = ?, published_at = ?, scheduled_publish_at = ? WHERE id = ?`, row.CategoryID, row.Title, row.Description,
+		row.CoverURL, row.CoverThumbURL, row.DurationSec, row.Status, row.PublishedAt, row.ScheduledPublishAt, row.ID)
 	return err
 }
 
 func (s *Store) updateVideoState(ctx context.Context, row video) error {
-	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, "UPDATE video SET duration_sec = ?, status = ?, published_at = ? WHERE id = ?",
-		row.DurationSec, row.Status, row.PublishedAt, row.ID)
+	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, "UPDATE video SET duration_sec = ?, status = ?, published_at = ?, scheduled_publish_at = ? WHERE id = ?",
+		row.DurationSec, row.Status, row.PublishedAt, row.ScheduledPublishAt, row.ID)
 	return err
+}
+
+func (s *Store) publishScheduled(ctx context.Context, id int64, expected, now time.Time) (bool, error) {
+	result, err := tx.Executor(ctx, s.db).ExecContext(ctx, `UPDATE video
+		SET status = ?, published_at = ?, scheduled_publish_at = NULL
+		WHERE id = ? AND status = ? AND scheduled_publish_at = ?`,
+		statusPublished, now.Truncate(time.Second), id, statusScheduled, expected)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (s *Store) insertStat(ctx context.Context, id int64) error {
@@ -153,26 +165,4 @@ func (s *Store) referencedRawKeys(ctx context.Context, keys []string) (map[strin
 		referenced[key] = true
 	}
 	return referenced, nil
-}
-
-func summarize(row *video, parts []part, now time.Time) {
-	var failed, pending bool
-	row.DurationSec = 0
-	for _, p := range parts {
-		row.DurationSec += int64(p.Duration)
-		failed = failed || p.Status == partFailed
-		pending = pending || p.Status == partRunning || p.Status == partWaiting
-	}
-	switch {
-	case failed:
-		row.Status = statusFailed
-	case pending:
-		row.Status = statusTranscoding
-	default:
-		row.Status = statusPublished
-		if row.PublishedAt == nil {
-			published := now.Truncate(time.Second)
-			row.PublishedAt = &published
-		}
-	}
 }

@@ -9,6 +9,7 @@ const (
 	statusPublished   = 3
 	statusFailed      = 4
 	statusWithdrawn   = 5
+	statusScheduled   = 6
 
 	partWaiting   = 0
 	partRunning   = 1
@@ -17,19 +18,20 @@ const (
 )
 
 type video struct {
-	ID            int64      `db:"id"`
-	BVID          string     `db:"bv_id"`
-	AuthorID      int64      `db:"author_id"`
-	CategoryID    *int32     `db:"category_id"`
-	Title         string     `db:"title"`
-	Description   string     `db:"description"`
-	CoverURL      string     `db:"cover_url"`
-	CoverThumbURL string     `db:"cover_thumb_url"`
-	DurationSec   int64      `db:"duration_sec"`
-	Status        uint8      `db:"status"`
-	PublishedAt   *time.Time `db:"published_at"`
-	CreatedAt     time.Time  `db:"created_at"`
-	rank          statistic
+	ID                 int64      `db:"id"`
+	BVID               string     `db:"bv_id"`
+	AuthorID           int64      `db:"author_id"`
+	CategoryID         *int32     `db:"category_id"`
+	Title              string     `db:"title"`
+	Description        string     `db:"description"`
+	CoverURL           string     `db:"cover_url"`
+	CoverThumbURL      string     `db:"cover_thumb_url"`
+	DurationSec        int64      `db:"duration_sec"`
+	Status             uint8      `db:"status"`
+	PublishedAt        *time.Time `db:"published_at"`
+	ScheduledPublishAt *time.Time `db:"scheduled_publish_at"`
+	CreatedAt          time.Time  `db:"created_at"`
+	rank               statistic
 }
 
 type Category struct {

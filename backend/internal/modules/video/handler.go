@@ -79,7 +79,7 @@ func (h *Handler) mine(c *gin.Context) {
 	filter.AuthorID = c.GetInt64(middleware.UserIDKey)
 	if value, present := c.GetQuery("status"); present {
 		status, err := strconv.ParseUint(value, 10, 8)
-		if err != nil || status > statusWithdrawn {
+		if err != nil || status > statusScheduled {
 			response.Fail(c, errcode.InvalidParams, "")
 			return
 		}
@@ -195,6 +195,10 @@ func listQuery(c *gin.Context, defaultSort string, mine bool) (listFilter, bool)
 func draftRequest(c *gin.Context, create bool) (draftInput, bool) {
 	var input draftInput
 	if err := c.ShouldBindJSON(&input); err != nil || !validateDraft(&input, create) {
+		response.Fail(c, errcode.InvalidParams, "")
+		return draftInput{}, false
+	}
+	if input.ScheduledPublishAt != nil && (!create || !normalizeSchedule(input.ScheduledPublishAt)) {
 		response.Fail(c, errcode.InvalidParams, "")
 		return draftInput{}, false
 	}

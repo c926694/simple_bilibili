@@ -3,7 +3,7 @@ set -eu
 
 NAMESRV_ADDR="${NAMESRV_ADDR:-rmqnamesrv:9876}"
 CLUSTER_NAME="${CLUSTER_NAME:-DefaultCluster}"
-TOPICS="video_transcode_topic video_stat_sync_topic danmaku_persist_topic user_behavior_topic watch_history_sync_topic dynamic_fanout_topic notification_topic"
+TOPICS="video_transcode_topic video_stat_sync_topic danmaku_persist_topic user_behavior_topic watch_history_sync_topic dynamic_fanout_topic notification_topic video_publish_topic video_cache_change_topic"
 
 echo "等待 RocketMQ Broker 注册到 NameServer (${NAMESRV_ADDR})..."
 attempt=0

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/jmoiron/sqlx"
 	miniogo "github.com/minio/minio-go/v7"
 
@@ -93,7 +94,7 @@ func TestSocialIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- app.serveAPI(ctx, listener) }()
+	go func() { done <- app.serveAPIAndWorker(ctx, listener) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -123,6 +124,103 @@ func TestSocialIntegration(t *testing.T) {
 	t.Run("投稿动态和站内通知", func(t *testing.T) {
 		verifySocialNotifications(t, c, app, cfg, viewer, small)
 	})
+	t.Run("互关私信和已读状态", func(t *testing.T) {
+		verifyPrivateMessages(t, c, viewer, small, other)
+	})
+}
+
+func verifyPrivateMessages(t *testing.T, c userIntegration, sender, receiver, outsider socialTestUser) {
+	t.Helper()
+	const base = "/api/v1/private"
+	wsURL := "ws" + strings.TrimPrefix(c.url, "http") + "/ws/private-messages"
+	connect := func() *websocket.Conn {
+		t.Helper()
+		dialer := websocket.Dialer{Subprotocols: []string{"bilibili", "bearer." + receiver.Access}, HandshakeTimeout: 5 * time.Second}
+		conn, _, err := dialer.DialContext(t.Context(), wsURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	readFrame := func(conn *websocket.Conn, kind string, messageID int64) {
+		t.Helper()
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var frame struct {
+			Type string
+			Data struct {
+				ID     int64 `json:"id,string"`
+				ReadID int64 `json:"last_read_message_id,string"`
+			}
+		}
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Type != kind || max(frame.Data.ID, frame.Data.ReadID) != messageID {
+			t.Fatalf("私信事件为 %+v，期望 %s %d", frame, kind, messageID)
+		}
+	}
+	c.call(t, http.MethodPost, base+"/messages", outsider.Access, map[string]string{
+		"recipient_id": receiver.User.ID, "content": "未经互关的消息", "client_message_id": "blocked",
+	}, 10003, nil)
+	conn := connect()
+	send := func(clientID, content string) social.PrivateMessage {
+		t.Helper()
+		var result social.PrivateMessage
+		c.call(t, http.MethodPost, base+"/messages", sender.Access, map[string]string{
+			"recipient_id": receiver.User.ID, "content": content, "client_message_id": clientID,
+		}, 0, &result)
+		return result
+	}
+	first := send("first", "在线消息")
+	readFrame(conn, "message_created", first.ID)
+	if duplicate := send("first", "客户端重试"); duplicate.ID != first.ID || duplicate.Content != first.Content {
+		t.Fatalf("重试返回 %+v，期望 %+v", duplicate, first)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second := send("second", "离线消息")
+	conv := base + "/conversations/" + strconv.FormatInt(first.ConversationID, 10)
+	var page socialPage[social.PrivateMessage]
+	c.call(t, http.MethodGet, conv+"/messages?page_size=1", outsider.Access, nil, 10003, nil)
+	c.call(t, http.MethodGet, conv+"/messages?page_size=1", receiver.Access, nil, 0, &page)
+	if len(page.Items) != 1 || page.Items[0].ID != second.ID || page.NextCursor == "" {
+		t.Fatalf("离线历史为 %+v", page)
+	}
+	c.call(t, http.MethodGet, conv+"/messages?page_size=1&cursor="+page.NextCursor, receiver.Access, nil, 0, &page)
+	if len(page.Items) != 1 || page.Items[0].ID != first.ID || page.NextCursor != "" {
+		t.Fatalf("私信历史末页为 %+v", page)
+	}
+	type item struct {
+		Unread int64 `json:"unread_count"`
+		ReadID int64 `json:"last_read_message_id,string"`
+	}
+	checkUnread := func(unread, readID int64) {
+		t.Helper()
+		var list socialPage[item]
+		c.call(t, http.MethodGet, base+"/conversations", receiver.Access, nil, 0, &list)
+		if len(list.Items) != 1 || list.Items[0] != (item{Unread: unread, ReadID: readID}) {
+			t.Fatalf("私信会话为 %+v，期望未读 %d，已读位置 %d", list, unread, readID)
+		}
+	}
+	checkUnread(2, 0)
+	reopened := connect()
+	read := map[string]string{"last_read_message_id": strconv.FormatInt(second.ID, 10)}
+	c.call(t, http.MethodPut, conv+"/read", outsider.Access, read, 10003, nil)
+	c.call(t, http.MethodPut, conv+"/read", receiver.Access, read, 0, nil)
+	readFrame(reopened, "conversation_read", second.ID)
+	checkUnread(0, second.ID)
+	c.call(t, http.MethodDelete, receiver.path()+"/follow", sender.Access, nil, 0, nil)
+	c.call(t, http.MethodPost, base+"/messages", sender.Access, map[string]string{
+		"recipient_id": receiver.User.ID, "content": "取消关注后的消息", "client_message_id": "after-unfollow",
+	}, 10003, nil)
+	c.call(t, http.MethodGet, conv+"/messages", sender.Access, nil, 0, &page)
+	if len(page.Items) != 2 {
+		t.Fatalf("取关后的会话历史为 %+v", page)
+	}
 }
 
 func verifySocialOutboxRollback(t *testing.T, app *App, sourceID, targetID string) {
@@ -484,6 +582,14 @@ func cleanSocialRows(t *testing.T, app *App, ip string, users []socialTestUser) 
 	keys := []string{"rate:auth:register:" + ip}
 	for _, u := range users {
 		id := u.User.ID
+		var conversations []int64
+		if err := app.db.SelectContext(ctx, &conversations, "SELECT id FROM private_conversation WHERE lower_user_id = ? OR upper_user_id = ?", id, id); err != nil {
+			t.Error(err)
+		}
+		for _, conversationID := range conversations {
+			exec("DELETE FROM private_message WHERE conversation_id = ?", conversationID)
+			exec("DELETE FROM private_conversation WHERE id = ?", conversationID)
+		}
 		var postIDs []int64
 		if err := app.db.SelectContext(ctx, &postIDs, "SELECT id FROM dynamic_post WHERE user_id = ?", id); err != nil {
 			t.Error(err)

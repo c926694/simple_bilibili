@@ -761,3 +761,39 @@
   font-size: 13px;
   color: var(--bili-text-3);
 }
+.manage-publication {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+
+.manage-publication label {
+  display: grid;
+  gap: 5px;
+}
+
+.upload-timing {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+
+.upload-timing__options {
+  display: flex;
+  gap: 8px;
+}
+
+.upload-timing__option {
+  padding: 7px 16px;
+  border: 1px solid var(--bili-border);
+  border-radius: var(--bili-radius-sm);
+  color: var(--bili-text-2);
+  font-size: 14px;
+}
+
+.upload-timing__option:hover,
+.upload-timing__option[aria-pressed='true'] {
+  border-color: var(--bili-blue);
+  color: var(--bili-blue);
+}

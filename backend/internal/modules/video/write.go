@@ -18,7 +18,7 @@ import (
 func (s *Service) Create(ctx context.Context, authorID int64, input draftInput) (videoDetail, error) {
 	now := time.Now().UTC().Truncate(time.Second)
 	id := s.ids.Next()
-	row := video{ID: id, BVID: videoCode(id), AuthorID: authorID, CreatedAt: now, Status: statusTranscoding}
+	row := video{ID: id, BVID: videoCode(id), AuthorID: authorID, CreatedAt: now, Status: statusTranscoding, ScheduledPublishAt: input.ScheduledPublishAt}
 	var parts []part
 	var promotedCoverKey string
 	err := s.store.inTransaction(ctx, func(ctx context.Context) error {
@@ -32,7 +32,7 @@ func (s *Service) Create(ctx context.Context, authorID int64, input draftInput) 
 		if err != nil {
 			return err
 		}
-		summarize(&row, parts, now)
+		summarize(&row, parts, time.Now().UTC())
 		if err := s.store.insertVideo(ctx, row); err != nil {
 			return err
 		}
@@ -45,7 +45,7 @@ func (s *Service) Create(ctx context.Context, authorID int64, input draftInput) 
 			return err
 		}
 		// 复用转码结果直接发布时，同一事务记录动态和通知事件。
-		if err := s.recordSocialState(ctx, row, video{}); err != nil {
+		if err := s.recordPublicationChange(ctx, row, video{}); err != nil {
 			return err
 		}
 		// 标签和稿件同时提交，关系通过标签 ID 保存。
@@ -96,7 +96,7 @@ func (s *Service) Edit(ctx context.Context, authorID int64, code string, input d
 			return err
 		}
 		// 编辑分 P 同样可能让稿件首次发布。
-		if err := s.recordSocialState(ctx, row, previous); err != nil {
+		if err := s.recordPublicationChange(ctx, row, previous); err != nil {
 			return err
 		}
 		if input.Tags != nil {
@@ -135,6 +135,7 @@ func (s *Service) Withdraw(ctx context.Context, authorID int64, code string) err
 			return nil
 		}
 		row.Status = statusWithdrawn
+		row.ScheduledPublishAt = nil
 		if err := s.store.updateVideoState(ctx, row); err != nil {
 			return err
 		}
@@ -173,7 +174,9 @@ func (s *Service) Retry(ctx context.Context, authorID int64, code string, partID
 			return err
 		}
 		previous = row
-		row.Status = statusTranscoding
+		if row.Status != statusDraft {
+			row.Status = statusTranscoding
+		}
 		return s.store.updateVideoState(ctx, row)
 	})
 	if err != nil {

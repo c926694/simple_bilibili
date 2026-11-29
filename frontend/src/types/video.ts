@@ -62,6 +62,7 @@ export interface VideoSummary {
 }
 
 export interface VideoDetail extends VideoSummary {
+  scheduled_publish_at?: string | null
   tags: string[]
   parts: VideoPart[]
 }
@@ -88,6 +89,7 @@ export interface CreateVideoPartInput {
 }
 
 export interface CreateVideoRequest {
+  scheduled_publish_at?: string
   title: string
   description?: string
   category_id: number

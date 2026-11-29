@@ -184,7 +184,7 @@ func (s *Service) buildItems(ctx context.Context, rows []video, withParts bool) 
 	for _, row := range rows {
 		item := videoItem{ID: row.ID, BVID: row.BVID, Title: row.Title, Description: row.Description,
 			CoverURL: row.CoverURL, CoverThumbURL: row.CoverThumbURL,
-			DurationSec: row.DurationSec, Status: row.Status, PublishedAt: row.PublishedAt, CreatedAt: row.CreatedAt,
+			DurationSec: row.DurationSec, Status: row.Status, PublishedAt: row.PublishedAt, ScheduledPublishAt: row.ScheduledPublishAt, CreatedAt: row.CreatedAt,
 			Stat: statMap[row.ID]}
 		if withParts {
 			parts := partMap[row.ID]

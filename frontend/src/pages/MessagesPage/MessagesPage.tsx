@@ -11,6 +11,7 @@ import type {
   NotificationUnreadCount,
 } from '../../types/social'
 import { formatDateShort } from '../../utils/format'
+import { PrivateMessages } from './PrivateMessages'
 import './MessagesPage.css'
 
 const PAGE_SIZE = 20
@@ -66,6 +67,7 @@ function appendUniqueNotifications(
 export function MessagesPage() {
   const { user, initializing, openAuthModal } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
+  const privateTab = searchParams.get('tab') === 'private'
   const rawType = Number(searchParams.get('type') || '0')
   const activeType: NotificationType =
     rawType === 1 || rawType === 2 || rawType === 3 || rawType === 4 ? rawType : 0
@@ -228,17 +230,19 @@ export function MessagesPage() {
           </button>
         </div>
       ) : (
-        <main className="messages-layout">
+        <main className={`messages-layout${privateTab ? ' messages-layout--private' : ''}`}>
           <aside className="messages-sidebar">
             <h1 className="messages-sidebar__title">消息中心</h1>
             <nav className="messages-nav" aria-label="消息分类">
+              <button type="button" className={`messages-nav__item ${privateTab ? 'messages-nav__item--active' : ''}`}
+                onClick={() => setSearchParams({ tab: 'private' })}>私信</button>
               {NAV_ITEMS.map((nav) => {
                 const count = unread[nav.countKey]
                 return (
                   <button
                     key={nav.type}
                     type="button"
-                    className={`messages-nav__item ${activeType === nav.type ? 'messages-nav__item--active' : ''}`}
+                    className={`messages-nav__item ${!privateTab && activeType === nav.type ? 'messages-nav__item--active' : ''}`}
                     onClick={() => switchType(nav.type)}
                   >
                     <span>{nav.label}</span>
@@ -251,7 +255,8 @@ export function MessagesPage() {
             </nav>
           </aside>
 
-          <section className="messages-main">
+          {privateTab ? <PrivateMessages key={user.id} userId={user.id} peerId={searchParams.get('peer') ?? ''}
+            onSelect={(peer) => setSearchParams({ tab: 'private', peer })} /> : <section className="messages-main">
             <div className="messages-main__header">
               <div className="messages-main__heading">
                 <h2>{activeNav.label}</h2>
@@ -363,7 +368,7 @@ export function MessagesPage() {
                 </div>
               </div>
             )}
-          </section>
+          </section>}
         </main>
       )}
     </div>

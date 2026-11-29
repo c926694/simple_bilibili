@@ -54,7 +54,7 @@ func NewModules(db *sqlx.DB, client *redis.Client, objects *minio.Client, publis
 		Danmaku:     danmaku.NewService(videos, danmaku.NewStore(db, client), hub, publisher, ids, logger),
 		Comment:     comments,
 		Interaction: interaction.NewService(users, videos, interaction.NewStore(db, client), publisher, behavior, ids, logger, socialOutbox),
-		Social:      social.NewService(users, videos, comments, social.NewStore(db, client), objects, publisher, ids, logger, socialCfg.FanoutThreshold, socialOutbox),
+		Social:      social.NewService(users, videos, comments, social.NewStore(db, client), objects, publisher, ids, logger, socialCfg.FanoutThreshold, socialOutbox, hub),
 		Recommend:   recommend.NewService(videos, recommend.NewStore(db, client), behavior, logger, recorder),
 	}
 }

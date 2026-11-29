@@ -45,11 +45,6 @@ func (a *App) serveAPI(ctx context.Context, listener net.Listener) (err error) {
 	if err != nil {
 		return err
 	}
-	transcoder, err := a.Modules.Video.StartConsumer(runCtx, a.messaging, a.ffmpeg)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, transcoder.Close()) }()
 	server := &http.Server{
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -61,18 +56,7 @@ func (a *App) serveAPI(ctx context.Context, listener net.Listener) (err error) {
 		return httpServeError(server.Serve(listener))
 	})
 	group.Go(func() error { a.hub.Run(runCtx); return nil })
-	group.Go(func() error { return a.Modules.Danmaku.RunPersistence(runCtx, a.messaging, a.metrics) })
-	group.Go(func() error { return a.Modules.Video.RunStatSync(runCtx, a.messaging) })
-	group.Go(func() error { return a.Modules.Interaction.Run(runCtx, a.messaging, a.metrics) })
-	group.Go(func() error { return a.Modules.Comment.Run(runCtx) })
-	group.Go(func() error { return a.Modules.Social.Run(runCtx, a.messaging, a.metrics) })
 	group.Go(func() error { a.behavior.Run(runCtx); return nil })
-	group.Go(func() error { return a.Modules.Recommend.RunBehavior(runCtx, a.messaging) })
-	group.Go(func() error {
-		a.Modules.Recommend.RunRefresh(runCtx, a.recommend.HotRefreshInterval)
-		return nil
-	})
-	group.Go(func() error { return a.Modules.Upload.RunCleanup(runCtx, a.Modules.Video.ReferencedRawKeys) })
 	a.logger.Info("API 已启动", "addr", listener.Addr().String())
 
 	group.Go(func() error {
@@ -110,8 +94,10 @@ func (a *App) router() (*gin.Engine, error) {
 	interaction.RegisterRoutes(api, interaction.NewHandler(a.Modules.Interaction, a.logger), auth, optionalAuth, writeLimit)
 	comment.RegisterRoutes(api, comment.NewHandler(a.Modules.Comment, a.logger), auth, optionalAuth,
 		middleware.RateLimitByUser(a.redis, a.logger, "comment", 3, 10*time.Second))
-	social.RegisterRoutes(api, social.NewHandler(a.Modules.Social, a.logger), auth, optionalAuth,
+	socialHandler := social.NewHandler(a.Modules.Social, a.logger)
+	social.RegisterRoutes(api, socialHandler, auth, optionalAuth,
 		middleware.RateLimitByUser(a.redis, a.logger, "dynamic", 3, 10*time.Second), writeLimit)
+	social.RegisterPrivateRoutes(router, api, socialHandler, auth)
 	recommend.RegisterRoutes(api, recommend.NewHandler(a.Modules.Recommend, a.logger), auth, optionalAuth)
 	return router, nil
 }

@@ -112,7 +112,7 @@ func TestRecommendIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan error, 1)
-	go func() { stopped <- app.serveAPI(ctx, listener) }()
+	go func() { stopped <- app.serveAPIAndWorker(ctx, listener) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-stopped; err != nil {

@@ -99,7 +99,7 @@ func TestDanmakuIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	serverDone := make(chan error, 1)
-	go func() { serverDone <- app.serveAPI(ctx, listener) }()
+	go func() { serverDone <- app.serveAPIAndWorker(ctx, listener) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-serverDone; err != nil {

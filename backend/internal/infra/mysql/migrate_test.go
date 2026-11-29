@@ -66,7 +66,7 @@ func TestMigrateIntegration(t *testing.T) {
 	}
 	tables := []string{
 		"category", "coin_ledger", "comment", "comment_reaction", "comment_stat_outbox", "danmaku", "danmaku_stat_outbox", "dynamic_inbox", "dynamic_post",
-		"favorite_folder", "favorite_item", "home_banner", "interaction_stat_outbox", "notification", "schema_migrations", "social_outbox", "social_video_publication", "tag", "upload_task",
+		"favorite_folder", "favorite_item", "home_banner", "interaction_stat_outbox", "notification", "private_conversation", "private_message", "schema_migrations", "social_outbox", "social_video_publication", "tag", "upload_task",
 		"user", "user_checkin", "user_follow", "user_video_behavior", "video", "video_interaction", "video_part", "video_stat",
 		"video_stat_event", "video_tag", "watch_history",
 	}
@@ -104,8 +104,8 @@ func TestMigrateIntegration(t *testing.T) {
 	if err := db.SelectContext(t.Context(), &comments, "SELECT COLUMN_COMMENT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"); err != nil {
 		t.Fatal(err)
 	}
-	if len(comments) != 210 {
-		t.Fatalf("迁移生成了 %d 个字段，期望 210 个", len(comments))
+	if len(comments) != 225 {
+		t.Fatalf("迁移生成了 %d 个字段，期望 225 个", len(comments))
 	}
 	for _, comment := range comments {
 		if !strings.ContainsFunc(comment, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
@@ -117,7 +117,7 @@ func TestMigrateIntegration(t *testing.T) {
 	if err := db.SelectContext(t.Context(), &applied, "SELECT version FROM schema_migrations"); err != nil {
 		t.Fatal(err)
 	}
-	versions := []string{"0001_init_schema.up.sql", "0002_seed_categories.up.sql", "0003_video_transcode_dispatch.up.sql", "0004_danmaku_stat_delivery.up.sql", "0005_interaction_checkin_outbox.up.sql", "0006_upload_cleanup_indexes.up.sql", "0007_comment_stat_outbox.up.sql", "0008_social_outbox.up.sql", "0009_hls_abr_and_cover_thumb.up.sql"}
+	versions := []string{"0001_init_schema.up.sql", "0002_seed_categories.up.sql", "0003_video_transcode_dispatch.up.sql", "0004_danmaku_stat_delivery.up.sql", "0005_interaction_checkin_outbox.up.sql", "0006_upload_cleanup_indexes.up.sql", "0007_comment_stat_outbox.up.sql", "0008_social_outbox.up.sql", "0009_hls_abr_and_cover_thumb.up.sql", "0010_video_scheduled_publication.up.sql", "0011_private_messages.up.sql"}
 	if !slices.Equal(applied, versions) {
 		t.Fatalf("迁移版本为 %v", applied)
 	}
@@ -145,10 +145,6 @@ func TestMigrateIntegration(t *testing.T) {
 		t.Fatal("普通 MySQL 连接应拒绝多语句执行")
 	}
 
-	script, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "0008_social_outbox.down.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	dsn := connectionConfig(cfg)
 	dsn.MultiStatements = true
 	rollback, err := sql.Open("mysql", dsn.FormatDSN())
@@ -156,11 +152,18 @@ func TestMigrateIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rollback.Close()
-	if _, err := rollback.ExecContext(t.Context(), string(script)); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"0011_private_messages.down.sql", "0010_video_scheduled_publication.down.sql", "0008_social_outbox.down.sql"} {
+		script, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rollback.ExecContext(t.Context(), string(script)); err != nil {
+			t.Fatalf("执行 %s: %v", name, err)
+		}
 	}
 	for _, query := range []string{
-		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('social_outbox', 'social_video_publication')",
+		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('social_outbox', 'social_video_publication', 'private_conversation', 'private_message')",
+		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'video' AND COLUMN_NAME = 'scheduled_publish_at'",
 		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME IN ('idx_notification_receiver_time', 'idx_dynamic_inbox_post')",
 		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE()",
 	} {

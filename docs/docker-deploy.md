@@ -2,7 +2,7 @@
 
 ## 1. 组件编排清单
 
-`docker/docker-compose.yml` 设置项目名为 `simple_bilibili`，所有容器、自建镜像、数据卷与网络均统一以 `simple_bilibili` 开头，按精简原则编排 8 个服务：
+`docker/docker-compose.yml` 设置项目名为 `simple_bilibili`。主要服务如下。
 
 | 服务名 | 镜像 / 构建文件 | 端口映射 | 职责说明 |
 | :--- | :--- | :--- | :--- |
@@ -12,7 +12,8 @@
 | `rmqnamesrv` | `apache/rocketmq:5.3.4` | `9876:9876` | RocketMQ NameServer，JVM 堆内存限制为 256MB |
 | `rmqbroker` | `apache/rocketmq:5.3.4` | `10911:10911`、`10909:10909` | RocketMQ Broker，挂载 `docker/rocketmq/broker.conf`，关闭自动建 Topic，JVM 堆内存限制为 512MB |
 | `rmq-topic-init` | `apache/rocketmq:5.3.4` | 无 | 一次性初始化服务（`restart: "no"`），在 `rmqbroker` 健康后执行 `docker/rocketmq/init-topics.sh` 自动创建全部业务 Topic，完成后正常退出 |
-| `backend` | `docker/backend.Dockerfile` | `8080:8080` | 单 Go 后端服务，启动时自动连接 MySQL 执行内嵌迁移 SQL、连接 Redis、连接 MinIO 并自动创建存储桶与公开读前缀策略，通过 `BILIBILI_*` 环境变量覆盖容器内连接地址 |
+| `backend` | `docker/backend.Dockerfile` | `8080:8080` | 提供 HTTP 和 WebSocket，启动时执行内嵌迁移 SQL，并初始化 Redis 与 MinIO 连接 |
+| `worker` | `docker/backend.Dockerfile` | 无 | 执行视频转码、RocketMQ 消费和后台定时任务 |
 | `frontend` | `docker/frontend.Dockerfile` | `8088:80` | Nginx 托管前端构建产物，挂载 `docker/nginx/default.conf` 处理 SPA 路由回退及 `/api/`、`/healthz`、`/storage/`、`/ws/` 反向代理 |
 
 ## 2. Dockerfile 构建代理与缓存策略
@@ -41,8 +42,20 @@
 `rmqbroker` 在 `docker/rocketmq/broker.conf` 中设置 `autoCreateTopicEnable = false`，由专门的 `rmq-topic-init` 容器负责在启动链路中显式创建 Topic：
 1. `rmq-topic-init` 依赖 `rmqbroker` 健康检查通过后启动。
 2. `docker/rocketmq/init-topics.sh` 先轮询 `mqadmin clusterList` 确认 Broker 已注册到 `rmqnamesrv:9876`。
-3. 依次通过 `mqadmin updateTopic` 幂等创建 7 个业务 Topic（读写队列各 4 个）：`video_transcode_topic`、`video_stat_sync_topic`、`danmaku_persist_topic`、`user_behavior_topic`、`watch_history_sync_topic`、`dynamic_fanout_topic`、`notification_topic`。
+3. 依次通过 `mqadmin updateTopic` 创建业务 Topic，包含预约发布使用的 `video_publish_topic` 和 Canal 使用的 `video_cache_change_topic`。
 4. `backend` 通过 `depends_on` 的 `condition: service_completed_successfully` 等待 `rmq-topic-init` 成功退出后再启动。
+
+### 3.4 Canal 视频缓存失效
+
+使用 `docker compose -f docker/docker-compose.yml --profile cdc up -d --build` 启动包含 Canal 1.1.8 的服务。可通过 `CANAL_MYSQL_PASSWORD` 设置订阅账号密码。初始化服务为 `canal` 账号授予复制权限及业务库读取权限。MySQL 以 `ROW` 格式记录完整行，Canal 将 `video` 和 `video_part` 的变更发送至 `video_cache_change_topic`。Worker 只删除受影响视频的详情和摘要键。
+
+`canal_position` 保存 Canal 的消费位置。检查订阅可执行 `docker compose -f docker/docker-compose.yml --profile cdc exec canal tail -n 40 /home/admin/canal-server/logs/example/example.log`。
+
+### 3.5 预约发布和私信
+
+投稿可提供未来 72 小时内的 RFC3339 时间 `scheduled_publish_at`。作者通过 `PUT /api/v1/videos/:bvid/publication` 设置预约（`schedule`）、取消预约（`cancel`）或立即发布（`publish`）。预约稿件在全部分 P 就绪后由 Worker 处理到点发布，公开页面以 `published_at` 展示实际发布时间。
+
+互相关注的用户可以通过 `POST /api/v1/private/messages` 发送文字私信。历史和已读位置使用会话 HTTP 接口，在线更新使用 `/ws/private-messages`，由 Nginx 的 `/ws/` 路径转发。
 
 ## 4. 启动与停止命令
 

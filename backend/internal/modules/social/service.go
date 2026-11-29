@@ -11,6 +11,7 @@ import (
 	"simple_bilibili/backend/internal/modules/user"
 	"simple_bilibili/backend/internal/modules/video"
 	"simple_bilibili/backend/internal/pkg/snowflake"
+	"simple_bilibili/backend/internal/ws"
 )
 
 type Service struct {
@@ -25,11 +26,12 @@ type Service struct {
 	logger    *slog.Logger
 	threshold int
 	wake      chan struct{}
+	hub       *ws.Hub
 }
 
 func NewService(users *user.Service, videos *video.Service, comments *comment.Service, store *Store, objects *minio.Client, producer *rocketmq.Producer,
-	ids *snowflake.Generator, logger *slog.Logger, threshold int, socialOutbox *outbox.Store) *Service {
-	return &Service{users: users, videos: videos, comments: comments, store: store, objects: objects, producer: producer, ids: ids, logger: logger, threshold: threshold, wake: make(chan struct{}, 1), outbox: socialOutbox}
+	ids *snowflake.Generator, logger *slog.Logger, threshold int, socialOutbox *outbox.Store, hub *ws.Hub) *Service {
+	return &Service{users: users, videos: videos, comments: comments, store: store, objects: objects, producer: producer, ids: ids, logger: logger, threshold: threshold, wake: make(chan struct{}, 1), outbox: socialOutbox, hub: hub}
 }
 
 func (s *Service) notify() {

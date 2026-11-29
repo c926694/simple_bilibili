@@ -27,13 +27,14 @@ type partInput struct {
 }
 
 type draftInput struct {
-	UploadTaskID *int64       `json:"upload_task_id,string"`
-	Title        *string      `json:"title"`
-	Description  *string      `json:"description"`
-	CategoryID   *int32       `json:"category_id"`
-	CoverURL     *string      `json:"cover_url"`
-	Tags         *[]string    `json:"tags"`
-	Parts        *[]partInput `json:"parts"`
+	UploadTaskID       *int64       `json:"upload_task_id,string"`
+	Title              *string      `json:"title"`
+	Description        *string      `json:"description"`
+	CategoryID         *int32       `json:"category_id"`
+	CoverURL           *string      `json:"cover_url"`
+	Tags               *[]string    `json:"tags"`
+	Parts              *[]partInput `json:"parts"`
+	ScheduledPublishAt *time.Time   `json:"scheduled_publish_at"`
 }
 
 type listFilter struct {
@@ -55,21 +56,22 @@ func (f listFilter) scope() string {
 }
 
 type videoItem struct {
-	ID            int64               `json:"id,string"`
-	BVID          string              `json:"bv_id"`
-	Title         string              `json:"title"`
-	Description   string              `json:"description"`
-	CoverURL      string              `json:"cover_url"`
-	CoverThumbURL string              `json:"cover_thumb_url"`
-	DurationSec   int64               `json:"duration_sec"`
-	Status        uint8               `json:"status"`
-	PublishedAt   *time.Time          `json:"published_at"`
-	CreatedAt     time.Time           `json:"created_at"`
-	Category      *Category           `json:"category"`
-	Author        *user.PublicSummary `json:"author"`
-	Stat          statistic           `json:"stat"`
-	Parts         *[]part             `json:"parts,omitempty"`
-	Tags          *[]string           `json:"tags,omitempty"`
+	ID                 int64               `json:"id,string"`
+	BVID               string              `json:"bv_id"`
+	Title              string              `json:"title"`
+	Description        string              `json:"description"`
+	CoverURL           string              `json:"cover_url"`
+	CoverThumbURL      string              `json:"cover_thumb_url"`
+	DurationSec        int64               `json:"duration_sec"`
+	Status             uint8               `json:"status"`
+	PublishedAt        *time.Time          `json:"published_at"`
+	ScheduledPublishAt *time.Time          `json:"scheduled_publish_at,omitempty"`
+	CreatedAt          time.Time           `json:"created_at"`
+	Category           *Category           `json:"category"`
+	Author             *user.PublicSummary `json:"author"`
+	Stat               statistic           `json:"stat"`
+	Parts              *[]part             `json:"parts,omitempty"`
+	Tags               *[]string           `json:"tags,omitempty"`
 }
 
 type videoDetail struct {

@@ -158,7 +158,7 @@ func (s *Service) completeJob(ctx context.Context, row video, p part, workErr er
 		}
 		updated = current
 		// 记录本次状态变化引起的投稿动态和系统通知。
-		return s.recordSocialState(ctx, current, previous)
+		return s.recordPublicationChange(ctx, current, previous)
 	})
 	if err != nil || !changed {
 		return err

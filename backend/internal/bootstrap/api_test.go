@@ -2,8 +2,10 @@ package bootstrap
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/errgroup"
 
 	"simple_bilibili/backend/internal/infra/logger"
 	"simple_bilibili/backend/internal/infra/metrics"
@@ -102,4 +105,41 @@ func TestRouterResponses(t *testing.T) {
 	if !recovery || !access {
 		t.Fatal("异常恢复和访问日志应共用请求标识")
 	}
+}
+
+func TestWorkerRouterResponses(t *testing.T) {
+	router := workerRouter(metrics.New(nil))
+
+	health := httptest.NewRecorder()
+	router.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if health.Code != http.StatusOK {
+		t.Fatalf("Worker /healthz 状态码为 %d，期望 %d", health.Code, http.StatusOK)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(health.Body.Bytes(), &got); err != nil {
+		t.Fatalf("解析 Worker 健康检查 JSON: %v", err)
+	}
+	want := map[string]any{"code": float64(0), "data": map[string]any{"status": "ok"}, "msg": "ok"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Worker /healthz 响应为 %v，期望 %v", got, want)
+	}
+
+	scrape := httptest.NewRecorder()
+	router.ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if scrape.Code != http.StatusOK || !strings.Contains(scrape.Body.String(), "go_goroutines") {
+		t.Fatal("Worker /metrics 应输出 Prometheus 运行时指标")
+	}
+
+	missing := httptest.NewRecorder()
+	router.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/api/v1/videos", nil))
+	if missing.Code != http.StatusOK || !strings.Contains(missing.Body.String(), `"code":10004`) {
+		t.Fatalf("Worker 管理端口不应暴露业务路由，收到: %d %s", missing.Code, missing.Body.String())
+	}
+}
+
+func (a *App) serveAPIAndWorker(ctx context.Context, listener net.Listener) error {
+	group, runCtx := errgroup.WithContext(ctx)
+	group.Go(func() error { return a.serveAPI(runCtx, listener) })
+	group.Go(func() error { return a.serveWorker(runCtx, nil) })
+	return group.Wait()
 }

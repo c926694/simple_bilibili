@@ -144,8 +144,9 @@
 | `cover_url` | `VARCHAR(512)` | `''` | 否 | 视频封面访问地址，尚未设置时为空字符串 | — |
 | `cover_thumb_url` | `VARCHAR(512)` | `''` | 否 | 列表卡片使用的压缩封面缩略图访问地址（WebP），未生成时为空字符串 | — |
 | `duration_sec` | `INT` | `0` | 否 | 视频总时长，单位为秒 | — |
-| `status` | `TINYINT` | `0` | 否 | 稿件状态（0 草稿，1 转码中，2 审核中，3 已发布，4 转码失败，5 已下架） | — |
-| `published_at` | `DATETIME` | `NULL` | 是 | 正式发布时间，首次发布前为空 | — |
+| `status` | `TINYINT` | `0` | 否 | 稿件状态（0 草稿，1 转码中，2 审核中，3 已发布，4 转码失败，5 已下架，6 待发布） | — |
+| `published_at` | `DATETIME` | `NULL` | 是 | 实际发布时间，首次发布前为空 | — |
+| `scheduled_publish_at` | `DATETIME(3)` | `NULL` | 是 | 作者选择的预约发布时间 | — |
 | `created_at` | `DATETIME` | `CURRENT_TIMESTAMP` | 否 | 创建时间 | — |
 | `updated_at` | `DATETIME` | `CURRENT_TIMESTAMP` | 否 | 更新时间。更新记录时自动写入当前时间 | — |
 
@@ -580,13 +581,14 @@
 
 ### `social_outbox` 社交事件待投递记录表
 
-保存与业务数据一并提交的动态分发、站内通知和配图清理记录。发送或清理成功后移除记录。
+保存与业务数据一并提交的动态分发、站内通知、配图清理和预约发布记录。发送或清理成功后移除记录。
 
 | 字段 | 类型 | 默认值 | 可为空 | 业务说明 | 逻辑外键 |
 | --- | --- | --- | --- | --- | --- |
 | `id` | `BIGINT` | 无 | 否 | 社交待投递事件 ID，主键 | — |
 | `topic` | `VARCHAR(128)` | 无 | 否 | 事件主题或配图清理指令 | — |
 | `payload` | `JSON` | 无 | 否 | 事件或配图清理所需数据 | — |
+| `deliver_at` | `DATETIME(3)` | `NULL` | 是 | RocketMQ 定时投递时间，立即投递时为空 | — |
 | `created_at` | `DATETIME` | `CURRENT_TIMESTAMP` | 否 | 事件记录创建时间 | — |
 
 ### `social_video_publication` 投稿动态生成记录表
@@ -596,6 +598,35 @@
 | 字段 | 类型 | 默认值 | 可为空 | 业务说明 | 逻辑外键 |
 | --- | --- | --- | --- | --- | --- |
 | `video_id` | `BIGINT` | 无 | 否 | 已生成投稿动态的视频 ID，主键 | `video.id` |
+
+### `private_conversation` 一对一会话表
+
+每对用户拥有一个会话，以双方用户 ID 的数值顺序保存。双方最后已读位置独立记录。
+
+| 字段 | 类型 | 默认值 | 可为空 | 业务说明 | 逻辑外键 |
+| --- | --- | --- | --- | --- | --- |
+| `id` | `BIGINT` | 无 | 否 | 会话主键 | — |
+| `lower_user_id` | `BIGINT` | 无 | 否 | 会话中较小的用户 ID | `user.id` |
+| `upper_user_id` | `BIGINT` | 无 | 否 | 会话中较大的用户 ID | `user.id` |
+| `lower_read_id` | `BIGINT` | `0` | 否 | 较小用户 ID 对应的已读位置 | `private_message.id` |
+| `upper_read_id` | `BIGINT` | `0` | 否 | 较大用户 ID 对应的已读位置 | `private_message.id` |
+| `last_message_id` | `BIGINT` | `0` | 否 | 会话最后一条消息 ID | `private_message.id` |
+| `updated_at` | `DATETIME(3)` | 无 | 否 | 最近发送消息的时间 | — |
+
+`uk_private_conversation_pair` 按双方用户 ID 去重。`idx_private_conversation_lower` 和 `idx_private_conversation_upper` 按参与者和最后一条消息 ID 读取会话列表。
+
+### `private_message` 文字私信表
+
+| 字段 | 类型 | 默认值 | 可为空 | 业务说明 | 逻辑外键 |
+| --- | --- | --- | --- | --- | --- |
+| `id` | `BIGINT` | 无 | 否 | 私信主键 | — |
+| `conversation_id` | `BIGINT` | 无 | 否 | 所属会话 | `private_conversation.id` |
+| `sender_id` | `BIGINT` | 无 | 否 | 发送者 | `user.id` |
+| `client_message_id` | `VARCHAR(64) COLLATE utf8mb4_0900_bin` | 无 | 否 | 客户端重试使用的消息标识 | — |
+| `content` | `VARCHAR(1000)` | 无 | 否 | 私信正文 | — |
+| `created_at` | `DATETIME(3)` | 无 | 否 | 发送时间 | — |
+
+`uk_private_message_request` 按会话、发送者、客户端消息标识去重。`idx_private_message_history` 按会话和消息 ID 分页，并支持读取未读范围。
 
 ## recommend 模块
 

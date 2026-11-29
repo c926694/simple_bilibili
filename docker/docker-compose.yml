@@ -1,8 +1,27 @@
 name: simple_bilibili
 
+x-backend-env: &backend-env
+  BILIBILI_APP_MODE: ${APP_MODE:-release}
+  BILIBILI_APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+  BILIBILI_MYSQL_ADDR: mysql:3306
+  BILIBILI_MYSQL_USER: ${MYSQL_USER:-simple_bilibili}
+  BILIBILI_MYSQL_PASSWORD: ${MYSQL_PASSWORD:-local_mysql_password}
+  BILIBILI_MYSQL_DATABASE: ${MYSQL_DATABASE:-simple_bilibili}
+  BILIBILI_REDIS_ADDR: redis:6379
+  BILIBILI_MINIO_ENDPOINT: minio:9000
+  BILIBILI_MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-127.0.0.1:8088}
+  BILIBILI_MINIO_PUBLIC_SECURE: ${MINIO_PUBLIC_SECURE:-false}
+  BILIBILI_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-simple_bilibili_minio}
+  BILIBILI_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-local_minio_password}
+  BILIBILI_MINIO_BUCKET: ${MINIO_BUCKET:-bilibili}
+  BILIBILI_MINIO_SECURE: "false"
+  BILIBILI_ROCKETMQ_NAME_SERVERS: rmqnamesrv:9876
+  BILIBILI_JWT_SECRET: ${JWT_SECRET:-docker_dev_jwt_secret_please_replace_in_prod}
+
 services:
   mysql:
     image: mysql:8.4
+    command: ["--binlog-format=ROW", "--binlog-row-image=FULL"]
     container_name: simple_bilibili-mysql
     restart: unless-stopped
     environment:
@@ -139,11 +158,54 @@ services:
     networks:
       - network
 
+  canal-user-init:
+    image: mysql:8.4
+    profiles: [cdc]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    entrypoint: ["sh", "/init-user.sh"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-simple_bilibili}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_password}
+      CANAL_MYSQL_PASSWORD: ${CANAL_MYSQL_PASSWORD:-local_canal_password}
+    volumes:
+      - ./canal/init-user.sh:/init-user.sh:ro
+    networks:
+      - network
+
+  canal:
+    image: canal/canal-server:v1.1.8
+    profiles: [cdc]
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      canal-user-init:
+        condition: service_completed_successfully
+      rmq-topic-init:
+        condition: service_completed_successfully
+    environment:
+      canal.serverMode: rocketMQ
+      canal.mq.flatMessage: "true"
+      rocketmq.namesrv.addr: rmqnamesrv:9876
+      canal.instance.master.address: mysql:3306
+      canal.instance.dbUsername: canal
+      canal.instance.tsdb.enable: "false"
+      canal.instance.dbPassword: ${CANAL_MYSQL_PASSWORD:-local_canal_password}
+      canal.instance.filter.regex: '${MYSQL_DATABASE:-simple_bilibili}\.(video|video_part)'
+      canal.mq.topic: video_cache_change_topic
+    volumes:
+      - canal_position:/home/admin/canal-server/conf/example
+    networks:
+      - network
+
   backend:
     image: simple_bilibili-backend:latest
     build:
       context: ../backend
       dockerfile: ../docker/backend.Dockerfile
+      target: api
       args:
         GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
         APK_MIRROR: ${APK_MIRROR:-mirrors.aliyun.com}
@@ -159,29 +221,52 @@ services:
       rmq-topic-init:
         condition: service_completed_successfully
     environment:
-      BILIBILI_APP_MODE: ${APP_MODE:-release}
+      <<: *backend-env
+      BILIBILI_APP_NODE_ID: 1
       BILIBILI_APP_HTTP_ADDR: 0.0.0.0:8080
-      BILIBILI_APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
-      BILIBILI_MYSQL_ADDR: mysql:3306
-      BILIBILI_MYSQL_USER: ${MYSQL_USER:-simple_bilibili}
-      BILIBILI_MYSQL_PASSWORD: ${MYSQL_PASSWORD:-local_mysql_password}
-      BILIBILI_MYSQL_DATABASE: ${MYSQL_DATABASE:-simple_bilibili}
-      BILIBILI_REDIS_ADDR: redis:6379
-      BILIBILI_MINIO_ENDPOINT: minio:9000
-      BILIBILI_MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-127.0.0.1:8088}
-      BILIBILI_MINIO_PUBLIC_SECURE: ${MINIO_PUBLIC_SECURE:-false}
-      BILIBILI_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-simple_bilibili_minio}
-      BILIBILI_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-local_minio_password}
-      BILIBILI_MINIO_BUCKET: ${MINIO_BUCKET:-bilibili}
-      BILIBILI_MINIO_SECURE: "false"
-      BILIBILI_ROCKETMQ_NAME_SERVERS: rmqnamesrv:9876
-      BILIBILI_JWT_SECRET: ${JWT_SECRET:-docker_dev_jwt_secret_please_replace_in_prod}
-      BILIBILI_FFMPEG_WORK_DIR: /app/data/transcode-tmp
-      BILIBILI_FFMPEG_TASK_TIMEOUT: ${FFMPEG_TASK_TIMEOUT:-10m}
     ports:
       - "${BACKEND_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz | grep -q '\"code\":0'"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    networks:
+      - network
+
+  worker:
+    image: simple_bilibili-worker:latest
+    build:
+      context: ../backend
+      dockerfile: ../docker/backend.Dockerfile
+      target: worker
+      args:
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+        APK_MIRROR: ${APK_MIRROR:-mirrors.aliyun.com}
+    container_name: simple_bilibili-worker
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      rmq-topic-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *backend-env
+      BILIBILI_APP_NODE_ID: 2
+      BILIBILI_APP_WORKER_HTTP_ADDR: 0.0.0.0:8081
+      BILIBILI_FFMPEG_WORK_DIR: /app/data/transcode-tmp
+      BILIBILI_FFMPEG_TASK_TIMEOUT: ${FFMPEG_TASK_TIMEOUT:-10m}
+    ports:
+      - "${WORKER_PORT:-8081}:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz | grep -q '\"code\":0'"]
       interval: 5s
       timeout: 3s
       retries: 15
@@ -220,6 +305,8 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+      worker:
+        condition: service_healthy
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -254,6 +341,7 @@ services:
       - network
 
 volumes:
+  canal_position:
   mysql_data:
   redis_data:
   minio_data:

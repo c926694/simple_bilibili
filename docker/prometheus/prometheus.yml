@@ -10,3 +10,7 @@ scrape_configs:
           - backend:8080
         labels:
           service: simple_bilibili-backend
+      - targets:
+          - worker:8081
+        labels:
+          service: simple_bilibili-worker
