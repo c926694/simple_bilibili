@@ -2,7 +2,6 @@ package recommend
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -12,7 +11,7 @@ import (
 	"simple_bilibili/backend/internal/pkg/tx"
 )
 
-const videoInfoColumns = "id, author_id, category_id, published_at"
+const videoInfoColumns = "id, author_id, category_id"
 
 type Store struct {
 	db    *sqlx.DB
@@ -127,56 +126,6 @@ func (s *Store) scores(ctx context.Context, ids []int64) (map[int64]float64, err
 		result[row.ID] = row.Score
 	}
 	return result, nil
-}
-
-func (s *Store) rankBatch(ctx context.Context, after *rankedVideo) ([]rankedVideo, error) {
-	query := "SELECT video_id, hot_score FROM video_stat FORCE INDEX (idx_video_stat_hot)"
-	var args []any
-	if after != nil {
-		query += " WHERE (hot_score < ? OR (hot_score = ? AND video_id < ?))"
-		args = append(args, after.Score, after.Score, after.ID)
-	}
-	var rows []rankedVideo
-	err := s.db.SelectContext(ctx, &rows, query+" ORDER BY hot_score DESC, video_id DESC LIMIT 128", args...)
-	return rows, err
-}
-
-func (s *Store) publishedBatch(ctx context.Context, after int64) ([]videoInfo, error) {
-	var rows []videoInfo
-	err := s.db.SelectContext(ctx, &rows, "SELECT "+videoInfoColumns+" FROM video WHERE status = 3 AND id > ? ORDER BY id LIMIT 500", after)
-	return rows, err
-}
-
-func (s *Store) signals(ctx context.Context, ids []int64) (map[int64]statSignals, error) {
-	var rows []statSignals
-	if err := s.selectIn(ctx, &rows, `SELECT video_id, play_count, danmaku_count, like_count, coin_count, favorite_count, share_count, comment_count
-		FROM video_stat WHERE video_id IN (?)`, ids); err != nil {
-		return nil, err
-	}
-	result := make(map[int64]statSignals, len(rows))
-	for _, row := range rows {
-		result[row.VideoID] = row
-	}
-	return result, nil
-}
-
-func (s *Store) writeScores(ctx context.Context, scores []rankedVideo) error {
-	var query strings.Builder
-	query.WriteString("UPDATE video_stat SET hot_score = CASE video_id")
-	ids := make([]int64, 0, len(scores))
-	args := make([]any, 0, len(scores)*2+1)
-	for _, row := range scores {
-		query.WriteString(" WHEN ? THEN ?")
-		args = append(args, row.ID, row.Score)
-		ids = append(ids, row.ID)
-	}
-	query.WriteString(" END WHERE video_id IN (?)")
-	sql, args, err := sqlx.In(query.String(), append(args, ids)...)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, s.db.Rebind(sql), args...)
-	return err
 }
 
 func (s *Store) inTransaction(ctx context.Context, run func(context.Context) error) error {

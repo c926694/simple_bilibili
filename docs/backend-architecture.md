@@ -2,10 +2,10 @@
 
 ## 1. 进程形态与模块化架构
 
-后端使用单一 Go 模块（`backend/go.mod`），以单一可执行进程（`cmd/api`）统一运行全部在线与后台能力：
+后端使用单一 Go 模块（`backend/go.mod`），由 API 和 Worker 两个进程提供在线服务和异步任务。
 
-- **在线服务**：Gin HTTP REST 接口与 WebSocket 长连接服务（实时弹幕房间、在线人数统计、站内未读通知推送）。
-- **同进程后台任务**：共享同一套连接池与根 `context`，并行运行 RocketMQ 消费者组（FFmpeg 多清晰度 HLS 转码、播放与互动计数回写、用户行为采集与画像更新、站内消息生成、动态写扩散）以及定时计算调度器（全站与标签热度池刷新、ItemCF 视频相似度矩阵计算）。FFmpeg 转码通过固定容量的并发信号量与 `-threads` 参数限制 CPU 占用，确保在线 HTTP 响应稳定。
+- **API（`cmd/api`）** 提供 Gin HTTP REST 接口与 WebSocket 长连接。
+- **Worker（`cmd/worker`）** 运行 RocketMQ 消费者，执行 FFmpeg 转码、互动统计与热榜更新、行为画像更新、站内消息生成和动态分发。FFmpeg 转码通过并发信号量与 `-threads` 参数限制 CPU 占用。
 
 核心业务代码按领域纵向划分为 8 个高内聚模块，存放在 `backend/internal/modules/` 下。每个模块内部自包含 `handler`、`service`、`store`、`model`、`dto` 与 `routes.go`，有异步消费或定时计算任务的模块在同目录内放置 `consumer.go` 或 `jobs.go`。
 
@@ -98,7 +98,7 @@ flowchart LR
 | `internal/modules/comment/` | 两级楼中楼发表与回复、最热/最新游标分页、热点评论缓存、点赞/点踩、UP 主置顶与点赞标记 | `comment` | `video`、`user` | `routes.go`、`handler.go`、`service.go`、`store.go`、`model.go`、`dto.go` |
 | `internal/modules/interaction/` | 点赞、投币事务与 RocketMQ 事务消息、一键三连编排、多收藏夹管理、观看历史缓冲与批量回写 | `video_interaction`、`favorite_folder`、`favorite_item`、`watch_history` | `video`、`user` | `routes.go`、`handler.go`、`service.go`、`store.go`、`consumer.go`、`model.go`、`dto.go` |
 | `internal/modules/social/` | 关注与互关判定、粉丝列表、视频与图文动态、混合模式动态流（普通写扩散/大 V 读扩散）、站内通知与未读推送 | `user_follow`、`dynamic_post`、`notification` | `video`、`user` | `routes.go`、`handler.go`、`service.go`、`store.go`、`consumer.go`、`model.go`、`dto.go` |
-| `internal/modules/recommend/` | 行为上报与画像更新、热度池与 ItemCF 相似度定时计算、首页三路召回与“换一换”曝光去重打散、相关推荐、全站与分区排行榜 | `user_video_behavior` | `video`、`user` | `routes.go`、`handler.go`、`service.go`、`store.go`、`consumer.go`、`jobs.go`、`model.go`、`dto.go` |
+| `internal/modules/recommend/` | 行为画像更新、首页多路召回与曝光去重、相关推荐、全站与分区排行榜 | `user_video_behavior` | `video` | `routes.go`、`handler.go`、`service.go`、`store.go`、`consumer.go`、`model.go`、`dto.go` |
 
 ## 4. 各层编码与工程规范
 
@@ -179,9 +179,10 @@ flowchart LR
     RecS["modules/recommend (service)"]
     MQ["RocketMQ (user_behavior_topic)"]
     RecC["modules/recommend (consumer)"]
-    RecJ["modules/recommend (jobs)"]
-    Redis["Redis (画像 / 相似度 / 热度池 / 已曝光集合)"]
-    MySQL["MySQL (user_video_behavior / video / user)"]
+    StatsMQ["RocketMQ (video_stat_sync_topic)"]
+    Stats["modules/video (统计消费者)"]
+    Redis["Redis (兴趣画像 / 热榜 / 负反馈集合)"]
+    MySQL["MySQL (行为记录 / 视频统计 / 视频和用户资料)"]
 
     Web -- "上报播放/三连/不感兴趣" --> RecH
     RecH --> RecS
@@ -189,8 +190,9 @@ flowchart LR
     MQ --> RecC
     RecC -- "持久化明细" --> MySQL
     RecC -- "ZINCRBY 更新用户画像" --> Redis
-    MySQL -- "定时扫描近 30 天行为" --> RecJ
-    RecJ -- "写入热度池与 ItemCF 矩阵" --> Redis
+    StatsMQ --> Stats
+    Stats -- "写入互动计数和排序分" --> MySQL
+    Stats -- "提交后更新 Redis ZSet" --> Redis
     Web -- "请求首页推荐或相关推荐" --> RecH
     RecS -- "三路召回与去重打散" --> Redis
     RecS -- "调用 video 与 user Service 批量查询视频与 UP 主" --> MySQL

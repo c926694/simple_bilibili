@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"simple_bilibili/backend/internal/modules/video"
+	"simple_bilibili/backend/internal/pkg/hotrank"
 )
 
 const recentWatchWindow = 7 * 24 * time.Hour
@@ -146,7 +147,7 @@ func interestWeights(rows []interest) map[int64]float64 {
 }
 
 func (s *Service) feedIDs(ctx context.Context, categories, tags []interest) ([]int64, error) {
-	global, err := s.rank(ctx, 0)
+	global, err := s.rankIDs(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -155,19 +156,19 @@ func (s *Service) feedIDs(ctx context.Context, categories, tags []interest) ([]i
 	if err != nil {
 		return nil, err
 	}
-	ids := append(slices.Clone(global.IDs), latest...)
+	ids := append(global, latest...)
 	for _, category := range categories {
-		snapshot, hit, err := s.cachedRank(ctx, int32(category.ID))
+		ranked, err := s.rankIDs(ctx, int32(category.ID))
 		if err != nil {
 			return nil, err
 		}
-		if !hit {
-			snapshot.IDs, err = s.store.latest(ctx, int32(category.ID), 0, 50)
+		if len(ranked) == 0 {
+			ranked, err = s.store.latest(ctx, int32(category.ID), 0, 50)
 			if err != nil {
 				return nil, err
 			}
 		}
-		ids = append(ids, snapshot.IDs...)
+		ids = append(ids, ranked...)
 	}
 	tagIDs := make([]int64, 0, len(tags))
 	for _, tag := range tags {
@@ -191,11 +192,11 @@ func (s *Service) relatedIDs(ctx context.Context, target videoInfo, tags []int64
 	}
 	ids := append(tagged, author...)
 	if target.CategoryID != nil {
-		ranked, err := s.rank(ctx, *target.CategoryID)
+		ranked, err := s.rankIDs(ctx, *target.CategoryID)
 		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, ranked.IDs...)
+		ids = append(ids, ranked...)
 	}
 	return ids, nil
 }
@@ -241,8 +242,9 @@ func (s *Service) scoreCandidates(ctx context.Context, ids []int64, userID int64
 		return nil, err
 	}
 	rows := make([]candidate, 0, len(videos))
+	now := time.Now()
 	for id, row := range videos {
-		rows = append(rows, candidate{videoInfo: row, score: score(row, tags[id]) + math.Log1p(max(0, hot[id]))})
+		rows = append(rows, candidate{videoInfo: row, score: score(row, tags[id]) + math.Log1p(hotrank.Current(hot[id], now))})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].score == rows[j].score {

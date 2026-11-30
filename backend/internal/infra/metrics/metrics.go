@@ -30,8 +30,6 @@ type Recorder struct {
 	transcodeTotal      *prometheus.CounterVec
 	mqConsumeTotal      *prometheus.CounterVec
 	mqConsumeDuration   *prometheus.HistogramVec
-	hotRefreshDuration  prometheus.Histogram
-	hotRefreshTotal     *prometheus.CounterVec
 	cacheLookups        *prometheus.CounterVec
 }
 
@@ -75,12 +73,6 @@ func New(db *sqlx.DB) *Recorder {
 		mqConsumeDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "bilibili_mq_consume_duration_seconds", Help: "单次 RocketMQ 消息处理耗时，拉取消费按批次记录。",
 		}, []string{"topic", "group"}),
-		hotRefreshDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Name: "bilibili_recommend_hot_refresh_duration_seconds", Help: "视频热度和排行榜的刷新耗时。",
-		}),
-		hotRefreshTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "bilibili_recommend_hot_refresh_total", Help: "各结果对应的视频热度刷新次数。",
-		}, []string{"result"}),
 		cacheLookups: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "bilibili_cache_lookup_total", Help: "缓存的命中与未命中次数。",
 		}, []string{"cache", "result"}),
@@ -90,7 +82,7 @@ func New(db *sqlx.DB) *Recorder {
 		recorder.httpRequests, recorder.httpDuration, recorder.httpInFlight,
 		recorder.wsConnections, recorder.wsRooms, recorder.wsDanmakuBroadcasts, recorder.wsDroppedClients,
 		recorder.transcodeInFlight, recorder.transcodeDuration, recorder.transcodeTotal,
-		recorder.mqConsumeTotal, recorder.mqConsumeDuration, recorder.hotRefreshDuration, recorder.hotRefreshTotal,
+		recorder.mqConsumeTotal, recorder.mqConsumeDuration,
 		recorder.cacheLookups,
 	)
 	if db != nil {
@@ -162,13 +154,6 @@ func (r *Recorder) RecordMQConsume(topic, group string, count int, elapsed time.
 	if r != nil {
 		r.mqConsumeTotal.WithLabelValues(topic, group, outcome(err)).Add(float64(count))
 		r.mqConsumeDuration.WithLabelValues(topic, group).Observe(elapsed.Seconds())
-	}
-}
-
-func (r *Recorder) RecordHotRefresh(elapsed time.Duration, err error) {
-	if r != nil {
-		r.hotRefreshDuration.Observe(elapsed.Seconds())
-		r.hotRefreshTotal.WithLabelValues(outcome(err)).Inc()
 	}
 }
 

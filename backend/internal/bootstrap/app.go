@@ -31,7 +31,6 @@ type App struct {
 	Modules          Modules
 	config           config.App
 	ffmpeg           config.FFmpeg
-	recommend        config.Recommend
 	messaging        config.RocketMQ
 	db               *sqlx.DB
 	metrics          *metrics.Recorder
@@ -102,7 +101,6 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 		Modules:          NewModules(db, client, objects, producer, behavior, tokens, ids, appLogger, hub, recorder, cfg.Upload, cfg.Social),
 		config:           cfg.App,
 		ffmpeg:           cfg.FFmpeg,
-		recommend:        cfg.Recommend,
 		messaging:        cfg.RocketMQ,
 		db:               db,
 		metrics:          recorder,

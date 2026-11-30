@@ -263,7 +263,7 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "FFmpeg 转码结果与热度刷新耗时",
+      "title": "FFmpeg 转码结果与视频统计消费耗时",
       "gridPos": { "h": 8, "w": 8, "x": 16, "y": 12 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
@@ -273,8 +273,8 @@
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(bilibili_recommend_hot_refresh_duration_seconds_bucket[5m])))",
-          "legendFormat": "热度刷新 P95 (s)",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(bilibili_mq_consume_duration_seconds_bucket{topic=\"video_stat_sync_topic\"}[5m])))",
+          "legendFormat": "视频统计消费 P95 (s)",
           "refId": "B"
         }
       ]

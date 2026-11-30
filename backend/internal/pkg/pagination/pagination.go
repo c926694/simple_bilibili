@@ -26,7 +26,7 @@ type VideoCursor struct {
 	ID     int64    `json:"id"`
 	TimeNS *int64   `json:"time_ns,omitempty"`
 	Count  *int64   `json:"count,omitempty"`
-	Score  *float64 `json:"score,omitempty"`
+	Score  *float64 `json:"rank_score,omitempty"`
 }
 
 func EncodeVideoCursor(cursor VideoCursor) (string, error) {

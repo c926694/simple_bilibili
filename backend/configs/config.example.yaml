@@ -47,9 +47,6 @@ jwt:
 social:
   fanout_threshold: 5000     # 粉丝数达到此值后从原始动态读取
 
-recommend:
-  hot_refresh_interval: 5m   # 视频热度和排行榜的刷新周期
-
 ffmpeg:
   binary: ffmpeg              # 可执行文件名或绝对路径
   probe_binary: ffprobe       # 可执行文件名或绝对路径

@@ -12,20 +12,15 @@ import (
 )
 
 type Config struct {
-	Social    Social    `mapstructure:"social"`
-	App       App       `mapstructure:"app"`
-	MySQL     MySQL     `mapstructure:"mysql"`
-	Redis     Redis     `mapstructure:"redis"`
-	MinIO     MinIO     `mapstructure:"minio"`
-	RocketMQ  RocketMQ  `mapstructure:"rocketmq"`
-	JWT       JWT       `mapstructure:"jwt"`
-	FFmpeg    FFmpeg    `mapstructure:"ffmpeg"`
-	Upload    Upload    `mapstructure:"upload"`
-	Recommend Recommend `mapstructure:"recommend"`
-}
-
-type Recommend struct {
-	HotRefreshInterval time.Duration `mapstructure:"hot_refresh_interval" validate:"gt=0"`
+	Social   Social   `mapstructure:"social"`
+	App      App      `mapstructure:"app"`
+	MySQL    MySQL    `mapstructure:"mysql"`
+	Redis    Redis    `mapstructure:"redis"`
+	MinIO    MinIO    `mapstructure:"minio"`
+	RocketMQ RocketMQ `mapstructure:"rocketmq"`
+	JWT      JWT      `mapstructure:"jwt"`
+	FFmpeg   FFmpeg   `mapstructure:"ffmpeg"`
+	Upload   Upload   `mapstructure:"upload"`
 }
 
 type Social struct {
@@ -108,7 +103,6 @@ func Load(path string) (Config, error) {
 	v.SetDefault("mysql.conn_max_lifetime", "15m")
 	v.SetDefault("mysql.conn_max_idle_time", "5m")
 	v.SetDefault("social.fanout_threshold", 5000)
-	v.SetDefault("recommend.hot_refresh_interval", "5m")
 	v.SetDefault("ffmpeg.task_timeout", "10m")
 	v.SetDefault("upload.cleanup_interval", "1h")
 	v.SetDefault("upload.task_expire_after", "24h")

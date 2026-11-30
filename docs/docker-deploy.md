@@ -13,7 +13,7 @@
 | `rmqbroker` | `apache/rocketmq:5.3.4` | `10911:10911`、`10909:10909` | RocketMQ Broker，挂载 `docker/rocketmq/broker.conf`，关闭自动建 Topic，JVM 堆内存限制为 512MB |
 | `rmq-topic-init` | `apache/rocketmq:5.3.4` | 无 | 一次性初始化服务（`restart: "no"`），在 `rmqbroker` 健康后执行 `docker/rocketmq/init-topics.sh` 自动创建全部业务 Topic，完成后正常退出 |
 | `backend` | `docker/backend.Dockerfile` | `8080:8080` | 提供 HTTP 和 WebSocket，启动时执行内嵌迁移 SQL，并初始化 Redis 与 MinIO 连接 |
-| `worker` | `docker/backend.Dockerfile` | 无 | 执行视频转码、RocketMQ 消费和后台定时任务 |
+| `worker` | `docker/backend.Dockerfile` | `8081:8081` | 执行视频转码、RocketMQ 消费和后台定时任务，提供健康检查与监控端点 |
 | `frontend` | `docker/frontend.Dockerfile` | `8088:80` | Nginx 托管前端构建产物，挂载 `docker/nginx/default.conf` 处理 SPA 路由回退及 `/api/`、`/healthz`、`/storage/`、`/ws/` 反向代理 |
 
 ## 2. Dockerfile 构建代理与缓存策略
@@ -70,6 +70,8 @@ docker compose -f docker/docker-compose.yml --profile cdc up -d --build --wait
 互相关注的用户可以通过 `POST /api/v1/private/messages` 发送文字私信。历史和已读位置使用会话 HTTP 接口，在线更新使用 `/ws/private-messages`，由 Nginx 的 `/ws/` 路径转发。
 
 ## 4. 启动与停止命令
+
+升级至半衰期热榜时，先执行 `docker compose -f docker/docker-compose.yml stop worker`，再构建并启动 API 和 Worker。迁移清零旧排序分，累计互动计数继续保留。新榜单从切换后的互动开始计分。
 
 在仓库根目录执行：
 

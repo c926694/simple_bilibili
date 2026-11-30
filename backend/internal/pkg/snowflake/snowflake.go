@@ -17,3 +17,7 @@ func New(nodeID int64) (*Generator, error) {
 func (g *Generator) Next() int64 {
 	return g.node.Generate().Int64()
 }
+
+func UnixMilli(id int64) int64 {
+	return snowflake.ParseInt64(id).Time()
+}

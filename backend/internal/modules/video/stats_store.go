@@ -11,6 +11,23 @@ import (
 	"simple_bilibili/backend/internal/pkg/tx"
 )
 
+func (s *Store) hotRankingCutover(ctx context.Context) (int64, error) {
+	var seconds int64
+	err := s.db.GetContext(ctx, &seconds, "SELECT UNIX_TIMESTAMP(applied_at) FROM schema_migrations WHERE version = ?", "0012_decayed_hot_ranking.up.sql")
+	return seconds * 1000, err
+}
+
+func (s *Store) hotScore(ctx context.Context, videoID int64) (float64, error) {
+	var score float64
+	err := sqlx.GetContext(ctx, tx.Executor(ctx, s.db), &score, "SELECT hot_score FROM video_stat WHERE video_id = ?", videoID)
+	return score, err
+}
+
+func (s *Store) setHotScore(ctx context.Context, videoID int64, score float64) error {
+	_, err := tx.Executor(ctx, s.db).ExecContext(ctx, "UPDATE video_stat SET hot_score = ? WHERE video_id = ?", score, videoID)
+	return err
+}
+
 func (s *Store) videoCodeByID(ctx context.Context, id int64) (string, error) {
 	var bvid string
 	err := sqlx.GetContext(ctx, tx.Executor(ctx, s.db), &bvid, "SELECT bv_id FROM video WHERE id = ?", id)

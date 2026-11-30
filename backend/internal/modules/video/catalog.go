@@ -94,6 +94,9 @@ func (s *Service) invalidatePublicLists(ctx context.Context, before, after video
 	if err := s.store.redis.Del(ctx, keys...).Err(); err != nil {
 		s.logger.WarnContext(ctx, "删除公共首屏缓存", "error", err)
 	}
+	if err := s.syncHotRankVisibility(ctx, before, after); err != nil {
+		s.logger.WarnContext(ctx, "更新稿件热榜状态", "video_id", max(before.ID, after.ID), "error", err)
+	}
 }
 
 func (s *Service) queryList(ctx context.Context, filter listFilter) (videoPage, error) {

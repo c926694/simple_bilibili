@@ -47,10 +47,6 @@ func (a *App) serveWorker(ctx context.Context, listener net.Listener) (err error
 	group.Go(func() error { return a.Modules.Comment.Run(runCtx) })
 	group.Go(func() error { return a.Modules.Social.Run(runCtx, a.messaging, a.metrics) })
 	group.Go(func() error { return a.Modules.Recommend.RunBehavior(runCtx, a.messaging) })
-	group.Go(func() error {
-		a.Modules.Recommend.RunRefresh(runCtx, a.recommend.HotRefreshInterval)
-		return nil
-	})
 	group.Go(func() error { return a.Modules.Upload.RunCleanup(runCtx, a.Modules.Video.ReferencedRawKeys) })
 
 	addr := ""

@@ -44,8 +44,6 @@ func TestRecorderScrape(t *testing.T) {
 	failed := errors.New("处理失败")
 	recorder.RecordMQConsume("topicA", "groupA", 3, 200*time.Millisecond, nil)
 	recorder.RecordMQConsume("topicA", "groupA", 2, 100*time.Millisecond, failed)
-	recorder.RecordHotRefresh(time.Second, nil)
-	recorder.RecordHotRefresh(time.Second, failed)
 	recorder.RecordCacheLookup("video_detail", true)
 	recorder.RecordCacheLookup("video_detail", false)
 
@@ -73,9 +71,6 @@ func TestRecorderScrape(t *testing.T) {
 		`bilibili_mq_consume_total{group="groupA",result="success",topic="topicA"} 3`,
 		`bilibili_mq_consume_total{group="groupA",result="error",topic="topicA"} 2`,
 		`bilibili_mq_consume_duration_seconds_count{group="groupA",topic="topicA"} 2`,
-		"bilibili_recommend_hot_refresh_duration_seconds_count 2",
-		`bilibili_recommend_hot_refresh_total{result="success"} 1`,
-		`bilibili_recommend_hot_refresh_total{result="error"} 1`,
 		`bilibili_cache_lookup_total{cache="video_detail",result="hit"} 1`,
 		`bilibili_cache_lookup_total{cache="video_detail",result="miss"} 1`,
 	}
@@ -134,6 +129,5 @@ func TestNilRecorder(t *testing.T) {
 	recorder.TranscodeStarted()
 	recorder.TranscodeFinished(TranscodeSuccess, 0)
 	recorder.RecordMQConsume("topicA", "groupA", 1, 0, nil)
-	recorder.RecordHotRefresh(0, nil)
 	recorder.RecordCacheLookup("video_detail", true)
 }

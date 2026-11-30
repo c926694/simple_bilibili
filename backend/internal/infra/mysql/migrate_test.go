@@ -3,11 +3,13 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 	"unicode"
 
@@ -82,7 +84,29 @@ func TestMigrateIntegration(t *testing.T) {
 		}
 	})
 
-	// 两次启动共用一个数据库，非幂等建表语句只会执行一次。
+	scripts, err := fs.Glob(migrations.FS, "*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := fstest.MapFS{}
+	for _, name := range scripts {
+		if name == "0012_decayed_hot_ranking.up.sql" {
+			continue
+		}
+		content, err := migrations.FS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous[name] = &fstest.MapFile{Data: content}
+	}
+	if err := Migrate(t.Context(), cfg, previous); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO video_stat (video_id,play_count,like_count,hot_score) VALUES (1,23,7,8.5)"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 两次启动共用一个数据库，升级只执行一次。
 	results := make(chan error, 2)
 	for range 2 {
 		go func() { results <- Migrate(t.Context(), cfg, migrations.FS) }()
@@ -91,6 +115,10 @@ func TestMigrateIntegration(t *testing.T) {
 		if err := <-results; err != nil {
 			t.Fatal(err)
 		}
+	}
+	var preserved bool
+	if err := db.GetContext(t.Context(), &preserved, "SELECT EXISTS(SELECT 1 FROM video_stat WHERE video_id = 1 AND play_count = 23 AND like_count = 7 AND hot_score = 0)"); err != nil || !preserved {
+		t.Fatalf("热榜升级后统计保留且旧分清零的结果为 %t，错误 %v", preserved, err)
 	}
 
 	var names []string
@@ -117,7 +145,8 @@ func TestMigrateIntegration(t *testing.T) {
 	if err := db.SelectContext(t.Context(), &applied, "SELECT version FROM schema_migrations"); err != nil {
 		t.Fatal(err)
 	}
-	versions := []string{"0001_init_schema.up.sql", "0002_seed_categories.up.sql", "0003_video_transcode_dispatch.up.sql", "0004_danmaku_stat_delivery.up.sql", "0005_interaction_checkin_outbox.up.sql", "0006_upload_cleanup_indexes.up.sql", "0007_comment_stat_outbox.up.sql", "0008_social_outbox.up.sql", "0009_hls_abr_and_cover_thumb.up.sql", "0010_video_scheduled_publication.up.sql", "0011_private_messages.up.sql"}
+	slices.Sort(scripts)
+	versions := scripts
 	if !slices.Equal(applied, versions) {
 		t.Fatalf("迁移版本为 %v", applied)
 	}
@@ -152,7 +181,7 @@ func TestMigrateIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rollback.Close()
-	for _, name := range []string{"0011_private_messages.down.sql", "0010_video_scheduled_publication.down.sql", "0008_social_outbox.down.sql"} {
+	for _, name := range []string{"0012_decayed_hot_ranking.down.sql", "0011_private_messages.down.sql", "0010_video_scheduled_publication.down.sql", "0008_social_outbox.down.sql"} {
 		script, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)

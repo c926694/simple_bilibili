@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -86,7 +85,6 @@ func TestRecommendIntegration(t *testing.T) {
 	}
 	nonce := strings.ToLower(rand.Text())[:16]
 	cfg.MinIO.Bucket = "bilibili-recommend-test-" + nonce
-	cfg.Recommend.HotRefreshInterval = time.Hour
 	cfg.App.TrustedProxies = []string{"127.0.0.1/32"}
 	app, err := New(t.Context(), cfg)
 	if err != nil {
@@ -129,7 +127,7 @@ func TestRecommendIntegration(t *testing.T) {
 		f.users = append(f.users, u)
 	}
 	f.seed(t, nonce)
-	t.Run("热度公式与排行缓存", func(t *testing.T) { f.verifyRankings(t) })
+	t.Run("半衰期热榜与消费重试", func(t *testing.T) { f.verifyRankings(t) })
 	t.Run("行为采集和画像去重", func(t *testing.T) { f.verifyBehaviors(t) })
 	t.Run("多路召回和相关视频", func(t *testing.T) { f.verifyRecall(t) })
 	t.Run("轮播时间窗", func(t *testing.T) { f.verifyBanners(t) })
@@ -160,6 +158,7 @@ func (f *recommendFixture) seed(t *testing.T, nonce string) {
 	addVideo("Overlap", 2, 1, 3, 0, now.Add(-24*time.Hour))
 	addVideo("Author", 0, 2, 3, 1, now.Add(-12*time.Hour))
 	addVideo("Draft", 0, 1, 0, 0, now)
+	addVideo("Lifecycle", 1, 14, 3, 0, now)
 	// 超过热门和最新列表的大小，确保标签和分区候选只能通过各自的来源进入。
 	for i := range 150 {
 		addVideo("Recent"+strconv.Itoa(i), 2, 3, 3, 1, now)
@@ -177,106 +176,6 @@ func (f *recommendFixture) seed(t *testing.T, nonce string) {
 			f.exec(t, "INSERT INTO video_tag (id,video_id,tag_id) VALUES (?,?,?)", f.ids.Next(), f.videos[index].id, f.tags[1])
 		}
 	}
-}
-
-func (f *recommendFixture) verifyRankings(t *testing.T) {
-	t.Helper()
-	ctx := t.Context()
-	if err := f.app.Modules.Recommend.RefreshHotScores(ctx); err != nil {
-		t.Fatal(err)
-	}
-	a, d, older := f.videos[0], f.videos[3], f.videos[4]
-	for _, test := range []struct {
-		id   int64
-		want float64
-	}{{a.id, 120 / math.Pow(2, 1.5)}, {older.id, 1 / math.Pow(14, 1.5)}} {
-		var actual float64
-		if err := f.app.db.GetContext(ctx, &actual, "SELECT hot_score FROM video_stat WHERE video_id = ?", test.id); err != nil {
-			t.Fatal(err)
-		}
-		if math.Abs(actual-test.want) > 0.0001 {
-			t.Fatalf("视频 %d 热度为 %g，期望 %g", test.id, actual, test.want)
-		}
-	}
-	f.exec(t, "UPDATE video_stat SET hot_score = 300 WHERE video_id = ?", d.id)
-	for _, scope := range []struct {
-		id      int
-		key     string
-		wantLen int
-	}{{0, "recommend:rank:all", 100}, {1, "recommend:rank:cat:{1}", 3}, {3, "recommend:rank:cat:{3}", 50}} {
-		path := fmt.Sprintf("%s?category_id=%d&limit=100", rankingsURL, scope.id)
-		before, err := f.app.redis.Get(ctx, scope.key).Result()
-		if err != nil {
-			t.Fatal(err)
-		}
-		responseKey := fmt.Sprintf("recommend:rankings:{%d}", scope.id)
-		var first recommendRankingPage
-		f.client.call(t, http.MethodGet, strings.Replace(path, "limit=100", "limit=1", 1), "", nil, 0, &first)
-		if len(first.Items) != 1 {
-			t.Fatalf("limit=1 返回 %d 条", len(first.Items))
-		}
-		top := first.Items[0].Video
-		f.exec(t, "UPDATE video SET title = ? WHERE id = ?", "榜单缓存测试标题", top.ID)
-		var page recommendRankingPage
-		f.client.call(t, http.MethodGet, path, "", nil, 0, &page)
-		f.exec(t, "UPDATE video SET title = ? WHERE id = ?", top.Title, top.ID)
-		if page.CategoryID != scope.id || len(page.Items) != scope.wantLen || page.UpdatedAt.IsZero() {
-			t.Fatalf("榜单字段不符，分区 %d，条目 %d，时间 %s", page.CategoryID, len(page.Items), page.UpdatedAt)
-		}
-		if page.Items[0].Video.Title != top.Title || !page.UpdatedAt.Equal(first.UpdatedAt) {
-			t.Fatalf("完整榜单缓存返回标题 %q、时间 %s", page.Items[0].Video.Title, page.UpdatedAt)
-		}
-		if ttl, err := f.app.redis.TTL(ctx, responseKey).Result(); err != nil || ttl <= 0 || ttl > 30*time.Second {
-			t.Fatalf("完整榜单缓存有效期 %s，错误 %v", ttl, err)
-		}
-		for i, item := range page.Items {
-			if item.Rank != i+1 || item.Video.Author == nil || (scope.id > 0 && int(item.Video.Category.ID) != scope.id) {
-				t.Fatalf("榜单卡片字段不符 %+v", item)
-			}
-		}
-		if scope.id == 3 {
-			continue
-		}
-		if page.Items[0].Video.ID != a.id || math.Abs(page.Items[0].HotScore-120/math.Pow(2, 1.5)) > 0.0001 {
-			t.Fatalf("命中缓存后榜首不符 %+v", page.Items[0])
-		}
-		if after, err := f.app.redis.Get(ctx, scope.key).Result(); err != nil || after != before {
-			t.Fatalf("榜单命中缓存时内容变化 %v", err)
-		}
-		if err := f.app.redis.Del(ctx, scope.key, responseKey).Err(); err != nil {
-			t.Fatal(err)
-		}
-		f.client.call(t, http.MethodGet, path, "", nil, 0, &page)
-		if page.Items[0].Video.ID != d.id || page.Items[0].HotScore != 300 {
-			t.Fatalf("排行榜回库排序不符 %+v", page.Items[0])
-		}
-		if ttl, err := f.app.redis.TTL(ctx, scope.key).Result(); err != nil || ttl < 9*time.Minute || ttl > 10*time.Minute {
-			t.Fatalf("回填榜单有效期 %s，错误 %v", ttl, err)
-		}
-	}
-	if err := f.app.Modules.Recommend.RefreshHotScores(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := f.app.redis.Exists(ctx, "recommend:rankings:{0}", "recommend:rankings:{1}").Result(); err != nil || n != 0 {
-		t.Fatalf("刷新热度后仍有 %d 个旧榜单响应，错误 %v", n, err)
-	}
-	for _, key := range []string{"recommend:rankings:{0}", "recommend:rank:all"} {
-		if err := f.app.redis.Set(ctx, key, "{", time.Second).Err(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var fresh recommendRankingPage
-	f.client.call(t, http.MethodGet, rankingsURL+"?limit=1", "", nil, 0, &fresh)
-	if len(fresh.Items) != 1 || fresh.Items[0].Video.ID != a.id {
-		t.Fatalf("榜单缓存损坏时回源结果为 %+v", fresh)
-	}
-	var empty recommendRankingPage
-	f.client.call(t, http.MethodGet, rankingsURL+"?category_id=15", "", nil, 0, &empty)
-	if empty.Items == nil || len(empty.Items) != 0 {
-		t.Fatalf("空榜单返回 %+v", empty)
-	}
-	f.client.call(t, http.MethodGet, rankingsURL+"?category_id=999999", "", nil, 20006, nil)
-	f.client.call(t, http.MethodGet, rankingsURL+"?limit=101", "", nil, 10001, nil)
 }
 
 func (f *recommendFixture) verifyBehaviors(t *testing.T) {
@@ -378,7 +277,7 @@ func (f *recommendFixture) verifyRecall(t *testing.T) {
 	if feed.PageSize != 4 || len(feed.Items) != 4 {
 		t.Fatalf("推荐分页字段不符 %+v", feed)
 	}
-	assertRecommendIDs(t, feed.Items, []int64{overlap.id, tagOnly.id, catOnly.id}, []int64{a.id, draft.id})
+	assertRecommendIDs(t, feed.Items, []int64{overlap.id, catOnly.id, tagOnly.id}, []int64{a.id, draft.id})
 	authorCounts := make(map[int64]int)
 	for _, item := range feed.Items {
 		authorCounts[item.Author.ID]++
@@ -394,7 +293,7 @@ func (f *recommendFixture) verifyRecall(t *testing.T) {
 	f.exec(t, "INSERT INTO watch_history (id,user_id,video_id,part_id,watched_at) VALUES (?,?,?,?,NOW())",
 		f.ids.Next(), viewer.User.ID, overlap.id, overlap.partID)
 	c.call(t, http.MethodGet, path, viewer.Access, nil, 0, &feed)
-	assertRecommendIDs(t, feed.Items, []int64{tagOnly.id, catOnly.id}, []int64{a.id, overlap.id})
+	assertRecommendIDs(t, feed.Items, []int64{catOnly.id, tagOnly.id}, []int64{a.id, overlap.id})
 
 	var disliked struct{ Disliked bool }
 	dislikePath := videosURL + "/" + tagOnly.bvid + "/dislike"
@@ -531,18 +430,36 @@ func (f *recommendFixture) clean(t *testing.T) {
 	}
 	ids := make([]int64, 0, len(f.videos))
 	fields := make([]string, 0, len(f.videos))
-	keys := []string{"rate:auth:register:" + f.client.ip, "recommend:rank:all", "recommend:rankings:{0}"}
+	members := make([]any, 0, len(f.videos))
+	keys := []string{"rate:auth:register:" + f.client.ip}
 	for _, row := range f.videos {
 		ids = append(ids, row.id)
+		members = append(members, fmt.Sprintf("%019d", row.id))
 		field := strconv.FormatInt(row.id, 10)
 		fields = append(fields, field)
-		keys = append(keys, "video:detail:{"+row.bvid+"}", "interaction:{play}:seen:"+field+":ip:"+f.client.ip, "interaction:share:"+field+":ip:"+f.client.ip)
+		keys = append(keys, "video:detail:{"+row.bvid+"}", "video:summary:{"+field+"}", "interaction:{play}:seen:"+field+":ip:"+f.client.ip, "interaction:share:"+field+":ip:"+f.client.ip)
 	}
-	for i := 1; i <= 15; i++ {
-		keys = append(keys, fmt.Sprintf("recommend:rank:cat:{%d}", i), fmt.Sprintf("recommend:rankings:{%d}", i))
+	for i := range 16 {
+		keys = append(keys, video.HotRankingResponseKey(int32(i)), fmt.Sprintf("video:list:first:{%d}", i))
+		if len(members) > 0 {
+			if err := f.app.redis.ZRem(ctx, fmt.Sprintf("video:hot:decay:%d", i), members...).Err(); err != nil {
+				t.Error(err)
+			}
+		}
 	}
+	var posts []int64
+	if len(ids) > 0 {
+		query, args, err := sqlx.In("SELECT id FROM dynamic_post WHERE video_id IN (?)", ids)
+		if err != nil {
+			t.Error(err)
+		} else if err := f.app.db.SelectContext(ctx, &posts, query, args...); err != nil {
+			t.Error(err)
+		}
+	}
+	deleteIDs("dynamic_inbox", "dynamic_id", posts)
+	deleteIDs("dynamic_post", "id", posts)
 	for _, table := range []string{"user_video_behavior", "video_stat_event", "interaction_stat_outbox", "watch_history",
-		"video_interaction", "coin_ledger", "favorite_item", "video_tag", "video_part", "video_stat"} {
+		"video_interaction", "coin_ledger", "favorite_item", "video_tag", "video_part", "video_stat", "social_video_publication"} {
 		deleteIDs(table, "video_id", ids)
 	}
 	deleteIDs("video", "id", ids)
