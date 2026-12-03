@@ -10,7 +10,7 @@
 docker compose -f docker/docker-compose.yml up -d --build --wait
 ```
 
-首次启动会创建 RocketMQ 业务 Topic、对 MySQL 执行嵌入式迁移，并初始化 MinIO 存储桶。
+首次启动会创建 RocketMQ 业务 Topic、自动初始化 MySQL 表结构，并初始化 MinIO 存储桶。
 
 | 服务 | 默认地址 |
 | --- | --- |
@@ -35,16 +35,9 @@ docker compose -f docker/docker-compose.yml --profile cdc up -d --build --wait
 
 后续启用 Canal 时，运行最后一条启动命令即可。Canal 订阅视频与分 P 的 MySQL Binlog，Worker 按事件删除对应视频的 Redis 缓存。
 
-## 更新、查看与停止
+## 查看与停止
 
-从旧版升级到半衰期热榜时，先停止旧 Worker，再重新构建并启动。迁移清零旧排序分，新榜单从切换后的互动开始计分。
-
-```bash
-docker compose -f docker/docker-compose.yml stop worker
-docker compose -f docker/docker-compose.yml up -d --build --wait
-```
-
-使用 Canal 时，启动命令带上 `--profile cdc`。以下命令用于查看容器状态、查看日志和停止服务。
+以下命令用于查看容器状态、查看日志和停止服务。
 
 ```bash
 docker compose -f docker/docker-compose.yml --profile cdc ps -a
@@ -53,19 +46,6 @@ docker compose -f docker/docker-compose.yml --profile cdc down
 ```
 
 `down` 保留 MySQL、Redis 与 MinIO 的数据卷。
-
-## 提交到 Git 远端
-
-以提交 README 修改为例，在仓库根目录运行。业务代码修改按需将对应文件加入暂存区。
-
-```bash
-git status --short --branch
-git remote -v
-git add README.md
-git diff --cached --check
-git commit -m "更新项目启动说明"
-git push origin main
-```
 
 ## 项目文档
 

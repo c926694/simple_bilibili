@@ -90,7 +90,7 @@ func TestMigrateIntegration(t *testing.T) {
 	}
 	previous := fstest.MapFS{}
 	for _, name := range scripts {
-		if name == "0012_decayed_hot_ranking.up.sql" {
+		if name == "0012_decayed_hot_ranking.up.sql" || name == "0013_dynamic_inbox_metadata.up.sql" {
 			continue
 		}
 		content, err := migrations.FS.ReadFile(name)
@@ -103,6 +103,14 @@ func TestMigrateIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(t.Context(), "INSERT INTO video_stat (video_id,play_count,like_count,hot_score) VALUES (1,23,7,8.5)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(),
+		"INSERT INTO dynamic_post (id,user_id,dynamic_type,video_id,content,created_at) VALUES (101,10,1,201,NULL,'2026-01-01 00:00:00'),(102,11,2,NULL,'图文','2026-01-01 00:01:00')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(),
+		"INSERT INTO dynamic_inbox (receiver_id,dynamic_id,published_at) VALUES (20,101,'2026-01-01 00:00:00'),(20,102,'2026-01-01 00:01:00')"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,6 +128,11 @@ func TestMigrateIntegration(t *testing.T) {
 	if err := db.GetContext(t.Context(), &preserved, "SELECT EXISTS(SELECT 1 FROM video_stat WHERE video_id = 1 AND play_count = 23 AND like_count = 7 AND hot_score = 0)"); err != nil || !preserved {
 		t.Fatalf("热榜升级后统计保留且旧分清零的结果为 %t，错误 %v", preserved, err)
 	}
+	var backfilled int
+	if err := db.GetContext(t.Context(), &backfilled,
+		"SELECT COUNT(*) FROM dynamic_inbox WHERE (receiver_id = 20 AND dynamic_id = 101 AND author_id = 10 AND dynamic_type = 1 AND video_id = 201) OR (receiver_id = 20 AND dynamic_id = 102 AND author_id = 11 AND dynamic_type = 2 AND video_id IS NULL)"); err != nil || backfilled != 2 {
+		t.Fatalf("收件箱元数据回填匹配 %d 条，错误 %v", backfilled, err)
+	}
 
 	var names []string
 	if err := db.SelectContext(t.Context(), &names, "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME"); err != nil {
@@ -132,8 +145,8 @@ func TestMigrateIntegration(t *testing.T) {
 	if err := db.SelectContext(t.Context(), &comments, "SELECT COLUMN_COMMENT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"); err != nil {
 		t.Fatal(err)
 	}
-	if len(comments) != 225 {
-		t.Fatalf("迁移生成了 %d 个字段，期望 225 个", len(comments))
+	if len(comments) != 228 {
+		t.Fatalf("迁移生成了 %d 个字段，期望 228 个", len(comments))
 	}
 	for _, comment := range comments {
 		if !strings.ContainsFunc(comment, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
@@ -181,7 +194,7 @@ func TestMigrateIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rollback.Close()
-	for _, name := range []string{"0012_decayed_hot_ranking.down.sql", "0011_private_messages.down.sql", "0010_video_scheduled_publication.down.sql", "0008_social_outbox.down.sql"} {
+	for _, name := range []string{"0013_dynamic_inbox_metadata.down.sql", "0012_decayed_hot_ranking.down.sql", "0011_private_messages.down.sql", "0010_video_scheduled_publication.down.sql", "0008_social_outbox.down.sql"} {
 		script, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)
@@ -193,6 +206,7 @@ func TestMigrateIntegration(t *testing.T) {
 	for _, query := range []string{
 		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('social_outbox', 'social_video_publication', 'private_conversation', 'private_message')",
 		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'video' AND COLUMN_NAME = 'scheduled_publish_at'",
+		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dynamic_inbox' AND COLUMN_NAME IN ('author_id', 'dynamic_type', 'video_id')",
 		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME IN ('idx_notification_receiver_time', 'idx_dynamic_inbox_post')",
 		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE()",
 	} {

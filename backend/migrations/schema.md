@@ -544,6 +544,9 @@
 | --- | --- | --- | --- | --- | --- |
 | `receiver_id` | `BIGINT` | 无 | 否 | 动态接收者用户 ID | `user.id` |
 | `dynamic_id` | `BIGINT` | 无 | 否 | 分发的动态 ID | `dynamic_post.id` |
+| `author_id` | `BIGINT` | `0` | 否 | 动态发布者用户 ID | `user.id` |
+| `dynamic_type` | `TINYINT` | `0` | 否 | 动态类型（1 视频投稿，2 图文动态） | — |
+| `video_id` | `BIGINT` | `NULL` | 是 | 投稿动态对应的视频 ID，图文动态为空 | `video.id` |
 | `published_at` | `DATETIME` | 无 | 否 | 原动态发布时间，取自动态内容记录 | — |
 
 | 索引名称 | 类型 | 字段及顺序 | 用途 |

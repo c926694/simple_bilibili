@@ -381,7 +381,9 @@ func verifySocialDynamics(t *testing.T, c userIntegration, app *App, cfg config.
 	c.call(t, http.MethodPost, dynamicsURL, large.Access, map[string]string{"content": "大账号动态"}, 0, &largePost)
 	waitInteraction(t, func() bool {
 		var inbox int
-		err := app.db.GetContext(t.Context(), &inbox, "SELECT COUNT(*) FROM dynamic_inbox WHERE receiver_id = ? AND dynamic_id = ?", viewer.User.ID, smallPost.ID)
+		err := app.db.GetContext(t.Context(), &inbox,
+			"SELECT COUNT(*) FROM dynamic_inbox WHERE receiver_id = ? AND dynamic_id = ? AND author_id = ? AND dynamic_type = 2 AND video_id IS NULL",
+			viewer.User.ID, smallPost.ID, small.User.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -452,6 +454,23 @@ func verifySocialNotifications(t *testing.T, c userIntegration, app *App, cfg co
 	if len(profile.Items) != 2 || profile.Items[0].Video.BVID != reused.BVID ||
 		profile.Items[1].Video.BVID != first.BVID || len(profile.Items[0].ImageURLs) != 0 {
 		t.Fatalf("投稿动态列表为 %+v", profile)
+	}
+	// 验证推模式视频动态在收件箱内已冗余 author_id、dynamic_type 与 video_id，且关注动态流可直接按视频筛选读取。
+	waitInteraction(t, func() bool {
+		var matched int
+		err := app.db.GetContext(t.Context(), &matched,
+			"SELECT COUNT(*) FROM dynamic_inbox WHERE receiver_id = ? AND author_id = ? AND dynamic_type = 1 AND video_id IN (?, ?)",
+			viewer.User.ID, author.User.ID, first.ID, reused.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return matched == 2
+	})
+	var videoFeed socialPage[social.DynamicItem]
+	c.call(t, http.MethodGet, dynamicsURL+"/feed?type=video&author_id="+author.User.ID, viewer.Access, nil, 0, &videoFeed)
+	if len(videoFeed.Items) != 2 || videoFeed.Items[0].Video == nil || videoFeed.Items[1].Video == nil ||
+		videoFeed.Items[0].Video.BVID != reused.BVID || videoFeed.Items[1].Video.BVID != first.BVID {
+		t.Fatalf("收件箱视频动态流返回 %+v", videoFeed)
 	}
 	path := videosURL + "/" + first.BVID
 	var comment struct{ ID string }

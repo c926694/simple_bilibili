@@ -223,16 +223,20 @@ func (s *Service) postCandidates(ctx context.Context, authors []int64, kind uint
 	return result, nil
 }
 
-func (s *Service) inboxCandidates(ctx context.Context, viewer int64, after *position) ([]candidate, error) {
-	entries, err := s.store.inboxBatch(ctx, viewer, after)
+func (s *Service) inboxCandidates(ctx context.Context, viewer, author int64, kind uint8, allowsAuthor func(int64) bool, after *position) ([]candidate, error) {
+	// 按接收者游标分批读取收件箱，并将作者与类型筛选下推至收件箱查询。
+	entries, err := s.store.inboxBatch(ctx, viewer, author, kind, after)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]int64, 0, len(entries))
+	// 仅收集仍在关注中的图文动态 ID 回查 dynamic_post，视频动态直接复用收件箱中的 video_id。
+	textIDs := make([]int64, 0, len(entries))
 	for _, entry := range entries {
-		ids = append(ids, entry.ID)
+		if allowsAuthor(entry.AuthorID) && entry.Kind == 2 {
+			textIDs = append(textIDs, entry.ID)
+		}
 	}
-	rows, err := s.store.dynamicsByIDs(ctx, ids)
+	rows, err := s.store.dynamicsByIDs(ctx, textIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -242,12 +246,23 @@ func (s *Service) inboxCandidates(ctx context.Context, viewer int64, after *posi
 	}
 	result := make([]candidate, 0, len(entries))
 	for _, entry := range entries {
-		result = append(result, candidate{entry, lookup[entry.ID]})
+		if !allowsAuthor(entry.AuthorID) {
+			// 保留游标位点以便外层继续向后翻批。
+			result = append(result, candidate{position: entry.position})
+			continue
+		}
+		if entry.Kind == 1 {
+			row := dynamicRow{position: entry.position, UserID: entry.AuthorID, Kind: entry.Kind, VideoID: entry.VideoID}
+			result = append(result, candidate{position: entry.position, row: &row})
+			continue
+		}
+		result = append(result, candidate{position: entry.position, row: lookup[entry.ID]})
 	}
 	return result, nil
 }
 
 func (s *Service) Feed(ctx context.Context, viewer, author int64, kind uint8, p cursorPage) (pageResult[DynamicItem], error) {
+	// 查询当前用户关注的作者集合及其有效账号信息。
 	following, err := s.store.followingIDs(ctx, viewer)
 	if err != nil {
 		return pageResult[DynamicItem]{}, err
@@ -267,11 +282,14 @@ func (s *Service) Feed(ctx context.Context, viewer, author int64, kind uint8, p 
 			large = append(large, id)
 		}
 	}
-	// 收件箱只保留现在仍关注的作者；同时读取达到阈值的作者的原始动态。
-	inbox, err := s.visible(ctx, p, func(after *position) ([]candidate, error) { return s.inboxCandidates(ctx, viewer, after) }, func(row dynamicRow) bool {
-		_, follows := accounts[row.UserID]
-		return (row.UserID == viewer || follows) && (author == 0 || author == row.UserID) && (kind == 0 || kind == row.Kind)
-	})
+	allowsAuthor := func(authorID int64) bool {
+		_, follows := accounts[authorID]
+		return authorID == viewer || follows
+	}
+	// 推模式读取收件箱（视频动态免查 dynamic_post，图文动态按需回查）；同时拉取达到粉丝阈值的作者动态。
+	inbox, err := s.visible(ctx, p, func(after *position) ([]candidate, error) {
+		return s.inboxCandidates(ctx, viewer, author, kind, allowsAuthor, after)
+	}, func(dynamicRow) bool { return true })
 	if err != nil {
 		return pageResult[DynamicItem]{}, err
 	}

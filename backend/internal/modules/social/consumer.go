@@ -148,7 +148,6 @@ func (s *Service) fanout(ctx context.Context, id int64) error {
 		for _, follow := range follows {
 			ids = append(ids, follow.Follower)
 		}
-		// 分发与删除并发时，读取信息流会跳过已删除的动态。
 		if err := s.store.insertInbox(ctx, row, ids); err != nil {
 			return err
 		}

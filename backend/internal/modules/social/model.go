@@ -22,6 +22,13 @@ type dynamicRow struct {
 	Images  []byte `db:"image_urls"`
 }
 
+type inboxRow struct {
+	position
+	AuthorID int64  `db:"author_id"`
+	Kind     uint8  `db:"dynamic_type"`
+	VideoID  *int64 `db:"video_id"`
+}
+
 type notificationRow struct {
 	position
 	SenderID   int64  `db:"sender_id"`

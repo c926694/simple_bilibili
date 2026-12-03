@@ -73,10 +73,11 @@ func (s *Store) insertInbox(ctx context.Context, row dynamicRow, receivers []int
 	if len(receivers) == 0 {
 		return nil
 	}
-	query := "INSERT IGNORE INTO dynamic_inbox (receiver_id,dynamic_id,published_at) VALUES " + strings.TrimSuffix(strings.Repeat("(?,?,?),", len(receivers)), ",")
-	args := make([]any, 0, len(receivers)*3)
+	query := "INSERT IGNORE INTO dynamic_inbox (receiver_id,dynamic_id,author_id,dynamic_type,video_id,published_at) VALUES " +
+		strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?),", len(receivers)), ",")
+	args := make([]any, 0, len(receivers)*6)
 	for _, id := range receivers {
-		args = append(args, id, row.ID, row.CreatedAt)
+		args = append(args, id, row.ID, row.UserID, row.Kind, row.VideoID, row.CreatedAt)
 	}
 	return s.exec(ctx, query, args...)
 }
@@ -100,11 +101,20 @@ func (s *Store) postBatch(ctx context.Context, authors []int64, kind uint8, afte
 	return rows, err
 }
 
-func (s *Store) inboxBatch(ctx context.Context, viewer int64, after *position) ([]position, error) {
+func (s *Store) inboxBatch(ctx context.Context, viewer, author int64, kind uint8, after *position) ([]inboxRow, error) {
 	where, args := seek(" WHERE receiver_id = ?", "published_at", "dynamic_id", []any{viewer}, after)
-	var entries []position
-	err := s.db.SelectContext(ctx, &entries, "SELECT dynamic_id AS id, published_at AS created_at FROM dynamic_inbox"+
-		where+" ORDER BY published_at DESC, dynamic_id DESC LIMIT 64", args...)
+	if author != 0 {
+		where += " AND author_id = ?"
+		args = append(args, author)
+	}
+	if kind != 0 {
+		where += " AND dynamic_type = ?"
+		args = append(args, kind)
+	}
+	var entries []inboxRow
+	err := s.db.SelectContext(ctx, &entries,
+		"SELECT dynamic_id AS id, published_at AS created_at, author_id, dynamic_type, video_id FROM dynamic_inbox"+
+			where+" ORDER BY published_at DESC, dynamic_id DESC LIMIT 64", args...)
 	return entries, err
 }
 
